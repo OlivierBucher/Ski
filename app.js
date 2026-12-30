@@ -1,0 +1,479 @@
+/* Itinéraires Portes du Soleil – interface. Tout est calculé et stocké sur le téléphone. */
+(() => {
+'use strict';
+const C = window.Core, $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const day = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+const nowS = () => { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(); };
+const HM = t => { t = Math.max(0, Math.round(t / 60)); return `${String(Math.floor(t / 60) % 24).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+const sec = s => { const m = /^(\d\d):(\d\d)/.exec(s || ''); return m ? m[1] * 3600 + m[2] * 60 : null; };
+const DUR = t => { const m = Math.max(1, Math.round(t / 60)); return m < 60 ? m + ' min' : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
+const KM = m => m < 950 ? Math.round(m / 10) * 10 + ' m' : (m / 1000).toFixed(1).replace('.', ',') + ' km';
+
+/* ---------- État et stockage ---------- */
+const S = Object.assign({ stops: [{ t: 'me' }, null], depart: '', limit: '16:30', close: '16:00', wait: 4, ski: 'normal', rules: {}, friends: [], saved: [], cur: null, follow: false, leg: 0 },
+  (() => { try { return JSON.parse(localStorage.getItem('pds') || '{}'); } catch (e) { return {}; } })());
+const save = () => { try { localStorage.setItem('pds', JSON.stringify(S)); } catch (e) { toast('Mémoire du téléphone pleine : supprimez un itinéraire enregistré.'); } };
+const idb = new Promise((ok, ko) => { const r = indexedDB.open('pds', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
+const kv = async (mode, f) => { const db = await idb; return new Promise((ok, ko) => { const tx = db.transaction('kv', mode), r = f(tx.objectStore('kv')); tx.oncomplete = () => ok(r.result); tx.onerror = tx.onabort = () => ko(tx.error); }); };
+const get = k => kv('readonly', s => s.get(k)), put = (k, v) => kv('readwrite', s => s.put(v, k));
+
+let net = null, dem = null, meta = null, shade = null, me = null, tab = 'route', sel = null, heading = null, loading = null, offBy = 0, back = null, backAt = 0;
+let toastT; const toast = m => { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 4200); };
+
+const rules = () => { const m = new Map(), d = day(); for (const [k, r] of Object.entries(S.rules)) m.set(k, { off: r.off === d, close: sec(r.close) }); return m; };
+const opts = () => ({ wait: S.wait * 60, ski: S.ski, close: sec(S.close) || 57600, rules: rules() });
+const startTime = () => sec(S.depart) ?? (nowS() > 7.5 * 3600 && nowS() < 17 * 3600 ? nowS() : 9 * 3600);
+
+/* ---------- Données ---------- */
+const B = C.BBOX, BB = `(${B.s},${B.w},${B.n},${B.e})`;
+const QUERY = `[out:json][timeout:120];way["piste:type"~"downhill|connection"]${BB}->.a;relation["piste:type"~"downhill|connection"]${BB}->.r;way(r.r)->.m;
+way[aerialway~"^(gondola|cable_car|mixed_lift|chair_lift|drag_lift|t-bar|j-bar|platter|rope_tow|magic_carpet)$"]${BB}->.l;way[railway=funicular]${BB}->.f;
+way[tourism=alpine_hut][name]${BB}->.h;(.a;.m;.l;.f;.h;);out geom;.r out body;node(w.l)[aerialway=station];out;
+(node[place~"^(town|village|hamlet)$"]${BB};node[tourism=alpine_hut]${BB};node[amenity=restaurant][name]${BB};node[natural=peak][name]${BB};);out;`;
+const SERVERS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+const okData = d => d && Array.isArray(d.elements) && d.elements.some(e => e.tags && e.tags['piste:type']) && d.elements.some(e => e.type === 'way' && e.tags && e.tags.aerialway);
+
+async function download() {
+  if (loading) return;
+  loading = { p: 2, m: 'Demande des pistes et des remontées à OpenStreetMap…' }; render();
+  try {
+    let data = null, why = '';
+    for (const u of [...SERVERS, SERVERS[0]]) {
+      const ac = new AbortController(), t = setTimeout(() => ac.abort(), 130000);
+      try {
+        const r = await fetch(u, { method: 'POST', body: 'data=' + encodeURIComponent(QUERY), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ac.signal });
+        if (!r.ok) throw new Error('réponse ' + r.status);
+        const d = await r.json(); if (!okData(d)) throw new Error('réponse incomplète'); data = d; break;
+      } catch (e) { why = e.name === 'AbortError' ? 'délai dépassé' : e.message; loading.m = 'Serveur occupé, nouvel essai…'; render(); await new Promise(r => setTimeout(r, 2500)); }
+      finally { clearTimeout(t); }
+    }
+    if (!data) throw new Error('OpenStreetMap ne répond pas (' + why + '). Réessayez dans quelques minutes.');
+    const relief = await loadDem();
+    await install(data, relief || dem);
+    toast('Carte prête. Elle fonctionne maintenant sans réseau.');
+  } catch (e) { loading = null; toast(e.message); }
+  loading = null; render();
+}
+async function loadDem() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 256; const cx = cv.getContext('2d', { willReadFrequently: true });
+  const out = new Int16Array(C.DW * C.DH).fill(-32768), list = []; let done = 0, bad = 0;
+  for (let y = C.TY0; y <= C.TY1; y++) for (let x = C.TX0; x <= C.TX1; x++) list.push([x, y]);
+  const one = async ([x, y]) => {
+    for (let k = 0; k < 3; k++) try {
+      const r = await fetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${C.Z}/${x}/${y}.png`); if (!r.ok) throw 0;
+      const bmp = await createImageBitmap(await r.blob()); cx.clearRect(0, 0, 256, 256); cx.drawImage(bmp, 0, 0);
+      const p = cx.getImageData(0, 0, 256, 256).data, ox = (x - C.TX0) * 256, oy = (y - C.TY0) * 256;
+      for (let i = 0; i < 65536; i++) out[(oy + (i >> 8)) * C.DW + ox + (i & 255)] = Math.round(p[i * 4] * 256 + p[i * 4 + 1] + p[i * 4 + 2] / 256 - 32768);
+      break;
+    } catch (e) { if (k === 2) bad++; }
+    loading.p = 40 + 55 * ++done / list.length; loading.m = `Relief : ${done} sur ${list.length}`; progress();
+  };
+  const q = list.slice(); await Promise.all([0, 1, 2, 3].map(async () => { while (q.length) await one(q.shift()); }));
+  return bad ? null : out;
+}
+async function install(data, relief) {
+  const m = { at: Date.now(), osm: data.osm3s && data.osm3s.timestamp_osm_base || '', relief: !!relief };
+  build(data, relief);
+  await put('osm', data); if (relief) await put('dem', relief); await put('meta', m); meta = m;
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  home();
+}
+function build(data, relief) {
+  dem = relief || null; const ele = C.eleFrom(dem); net = C.buildNetwork(data, ele); net.eleAt = ele; shade = null; prepare();
+}
+
+/* ---------- Carte ---------- */
+const cv = $('#map'), g = cv.getContext('2d'); let W = 0, H = 0, dpr = 1, view = { x: C.DW / 2, y: C.DH / 2, k: .5 }, paths = null, dirty = true;
+const scr = (x, y) => [(x - view.x) * view.k + W / 2, (y - view.y) * view.k + H / 2], scrLL = p => scr(...C.toWorld(p[0], p[1]));
+const unscr = (sx, sy) => C.toLonLat((sx - W / 2) / view.k + view.x, (sy - H / 2) / view.k + view.y);
+const wide = () => innerWidth >= 760, draw = () => { dirty = true; };
+function size() { dpr = Math.min(devicePixelRatio || 1, 3); W = innerWidth; H = innerHeight; cv.width = W * dpr; cv.height = H * dpr; draw(); }
+function prepare() {
+  const xy = n => C.toWorld(net.lon[n], net.lat[n]);
+  const mk = ns => { const p = new Path2D(); ns.forEach((n, i) => { const [x, y] = xy(n); i ? p.lineTo(x, y) : p.moveTo(x, y); }); return p; };
+  const groups = new Map(), areas = [];
+  for (const P of net.pistes) {
+    if (P.area) { areas.push([P.color, mk(P.nodes), P.nodes[0] === P.nodes[P.nodes.length - 1]]); continue; }
+    const k = P.color + (P.conn || P.raw || P.diff === 'freeride' ? 'd' : ''); if (!groups.has(k)) groups.set(k, { color: P.color, dash: /d$/.test(k), p: new Path2D() });
+    groups.get(k).p.addPath(mk(P.nodes));
+  }
+  const L = new Path2D(); net.lifts.forEach(l => L.addPath(mk(l.nodes)));
+  const mid = ns => xy(ns[ns.length >> 1]);
+  const labels = [];
+  for (const l of net.lifts) if (l.name) { const a = xy(l.bottom), b = xy(l.top); labels.push({ s: l.name, x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, min: l.len > 1200 ? 3 : 5, c: '#14213d', lift: true, pr: l.len }); }
+  for (const r of net.runs) if (r.name || r.ref) { const w = r.ways.reduce((a, b) => b.len > a.len ? b : a), m = mid(w.nodes); labels.push({ s: r.name || r.ref, x: m[0], y: m[1], min: r.len > 1500 ? 4.5 : 7, c: r.color, pr: r.len / 10 }); }
+  for (const p of net.places) { const m = C.toWorld(p.lon, p.lat); labels.push({ s: p.name, x: m[0], y: m[1], min: p.rank === 'town' || p.rank === 'village' ? 0 : p.kind === 'place' ? 4 : p.kind === 'peak' ? 5 : 8, c: p.kind === 'resto' ? '#7a3d00' : '#14213d', big: p.rank === 'town' || p.rank === 'village', pr: p.rank === 'town' ? 9e9 : p.rank === 'village' ? 8e9 : 10 }); }
+  labels.sort((a, b) => b.pr - a.pr);
+  paths = { groups: [...groups.values()], areas, L, labels }; draw();
+}
+function hill() {
+  const w = C.DW, h = C.DH, c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'), im = x.createImageData(w, h), d = im.data;
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const o = j * w + i, z = dem[o], e = dem[j * w + Math.min(w - 1, i + 1)], v = dem[Math.max(0, j - 1) * w + i], ww = dem[j * w + Math.max(0, i - 1)], s = dem[Math.min(h - 1, j + 1) * w + i];
+    const dx = (e - ww) / 53, dy = (s - v) / 53, sh = (.62 + .55 * dx + .55 * dy) / Math.sqrt(1 + dx * dx + dy * dy);
+    const l = Math.max(0, Math.min(1, .35 + sh * .95)), snow = Math.max(0, Math.min(1, (z - 900) / 700));
+    const r = 226 + 29 * snow, gg = 233 + 21 * snow, b = 219 + 35 * snow, k = 1 - l;      // vallée claire → neige, ombres violettes
+    d[o * 4] = r - 105 * k; d[o * 4 + 1] = gg - 108 * k; d[o * 4 + 2] = b - 62 * k; d[o * 4 + 3] = z < -500 ? 0 : 255;
+  }
+  x.putImageData(im, 0, 0); return c;
+}
+const LX = { lift: '#14213d', walk: '#7a3d00', link: '#6b7280' };
+function frame() {
+  requestAnimationFrame(frame); if (!dirty) return; dirty = false;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = '#eceaf1'; g.fillRect(0, 0, W, H); if (!net || !paths) return;
+  if (dem && !shade) shade = hill();
+  const k = view.k, T = () => g.setTransform(dpr * k, 0, 0, dpr * k, dpr * (W / 2 - view.x * k), dpr * (H / 2 - view.y * k));
+  T(); g.imageSmoothingQuality = 'high'; if (shade) g.drawImage(shade, 0, 0);
+  g.lineCap = g.lineJoin = 'round';
+  const legs = S.cur && !S.cur.error ? S.cur.legs.filter(l => l.pts.length > 1) : [], dim = legs.length ? .5 : 1, w = Math.max(1.6, Math.min(4.5, 1 + k * .5));
+  g.globalAlpha = dim;
+  for (const [c, p, closed] of paths.areas) { g.fillStyle = g.strokeStyle = c; g.lineWidth = 1 / k; if (closed) { g.globalAlpha = dim * .16; g.fill(p); g.globalAlpha = dim; } g.stroke(p); }
+  for (const q of paths.groups) { g.strokeStyle = '#fff'; g.lineWidth = (w + 2) / k; g.stroke(q.p); }
+  for (const q of paths.groups) { g.strokeStyle = q.color; g.lineWidth = w / k; g.setLineDash(q.dash ? [6 / k, 6 / k] : []); g.stroke(q.p); }
+  g.setLineDash([]); g.strokeStyle = '#14213d'; g.lineWidth = 1.5 / k; g.stroke(paths.L);
+  if (k > 2) { g.setLineDash([1.4 / k, 14 / k]); g.lineCap = 'butt'; g.lineWidth = 8 / k; g.stroke(paths.L); g.setLineDash([]); g.lineCap = 'round'; }
+  g.globalAlpha = 1;
+  const line = pts => { g.beginPath(); pts.forEach((p, i) => { const [x, y] = C.toWorld(p[0], p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); };
+  for (const [c, lw] of [['#14213d', 15], ['#ffcb05', 11]]) legs.forEach((l, i) => { g.globalAlpha = S.follow && i < S.leg ? .3 : 1; g.strokeStyle = c; g.lineWidth = lw / k; line((l.approach || []).concat(l.pts)); g.stroke(); });
+  legs.forEach((l, i) => { g.globalAlpha = S.follow && i < S.leg ? .3 : 1; g.strokeStyle = l.kind === 'run' ? l.color : LX[l.kind]; g.lineWidth = 4 / k; g.setLineDash(l.kind === 'lift' ? [] : l.kind === 'run' ? [] : [3 / k, 7 / k]); line(l.pts); g.stroke(); });
+  g.setLineDash([]); g.globalAlpha = 1;
+  if (sel && sel.nodes) { g.strokeStyle = '#ff4fa3'; g.lineWidth = 7 / k; sel.nodes.forEach(ns => { line(ns.map(n => [net.lon[n], net.lat[n]])); g.stroke(); }); }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  /* flèches de sens */
+  for (const l of legs) { let acc = 30; for (let i = 1; i < l.pts.length; i++) { const a = scrLL(l.pts[i - 1]), b = scrLL(l.pts[i]), d = Math.hypot(b[0] - a[0], b[1] - a[1]); if (!d) continue; let s = 70 - acc; while (s <= d) { const x = a[0] + (b[0] - a[0]) * s / d, y = a[1] + (b[1] - a[1]) * s / d; if (x > -9 && y > -9 && x < W + 9 && y < H + 9) { g.save(); g.translate(x, y); g.rotate(Math.atan2(b[1] - a[1], b[0] - a[0])); g.beginPath(); g.moveTo(-5, -6); g.lineTo(6, 0); g.lineTo(-5, 6); g.closePath(); g.fillStyle = '#fff'; g.strokeStyle = '#14213d'; g.lineWidth = 1.5; g.fill(); g.stroke(); g.restore(); } s += 70; } acc = (acc + d) % 70; } }
+  /* étiquettes sans chevauchement */
+  const boxes = []; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; let nb = 0;
+  for (const L of paths.labels) {
+    if (k < L.min || nb > 70) continue; const [x, y] = scr(L.x, L.y); if (x < -40 || y < -10 || x > W + 40 || y > H + 10) continue;
+    g.font = `${L.big ? '700 15px' : L.lift ? '600 13px' : '600 12.5px'} -apple-system,system-ui,sans-serif`;
+    const tw = g.measureText(L.s).width / 2 + 4; if (boxes.some(b => Math.abs(b[0] - x) < b[2] + tw && Math.abs(b[1] - y) < 17)) continue;
+    boxes.push([x, y, tw]); nb++; g.strokeStyle = '#ffffffee'; g.lineWidth = 4; g.strokeText(L.s, x, y); g.fillStyle = L.c; g.fillText(L.s, x, y);
+  }
+  const dot = (lo, la, c, s, ink) => { const [x, y] = scrLL([lo, la]); g.beginPath(); g.arc(x, y, 14, 0, 7); g.fillStyle = c; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3; g.stroke(); g.font = '700 14px -apple-system,system-ui,sans-serif'; g.fillStyle = ink || '#fff'; g.fillText(s, x, y + .5); };
+  S.stops.forEach((s, i) => { const p = stopPos(s); if (p && s.t !== 'me') dot(p[0], p[1], '#14213d', i === 0 ? 'D' : i === S.stops.length - 1 ? 'A' : String(i)); });
+  for (const f of S.friends) dot(f.lon, f.lat, '#c2188f', (f.name || '?').trim().slice(0, 2));
+  if (sel && !sel.nodes) dot(sel.lon, sel.lat, '#ff4fa3', '');
+  if (me) { const [x, y] = scrLL([me.lon, me.lat]); g.beginPath(); g.arc(x, y, Math.max(12, Math.min(200, me.acc / C.M_PER_WORLD * k)), 0, 7); g.fillStyle = '#1766c926'; g.fill(); g.beginPath(); g.arc(x, y, 9, 0, 7); g.fillStyle = '#0a7bff'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3.5; g.stroke(); }
+}
+const clampV = () => { view.k = Math.max(.25, Math.min(45, view.k)); view.x = Math.max(0, Math.min(C.DW, view.x)); view.y = Math.max(0, Math.min(C.DH, view.y)); draw(); };
+function fit(pts) {
+  if (!pts.length) return; let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
+  for (const p of pts) { const [x, y] = C.toWorld(p[0], p[1]); a = Math.min(a, x); b = Math.min(b, y); c = Math.max(c, x); d = Math.max(d, y); }
+  const sh = wide() ? 0 : $('#sheet').offsetHeight, left = wide() ? 430 : 0, top = S.follow ? 210 : 60, fw = W - left - 60, fh = Math.max(80, H - sh - top - 40);
+  view.k = Math.min(fw / Math.max(c - a, 8), fh / Math.max(d - b, 8), 14); view.x = (a + c) / 2 - left / 2 / view.k; view.y = (b + d) / 2 + (H / 2 - (top + fh / 2 + 10)) / view.k; clampV();
+}
+const home = () => { if (net) fit(net.lifts.map(l => [net.lon[l.top], net.lat[l.top]])); };
+const fitRoute = () => S.cur && !S.cur.error && fit(S.cur.legs.flatMap(l => l.pts));
+function center(lo, la, k) { const [x, y] = C.toWorld(lo, la); if (k) view.k = Math.max(view.k, k); view.x = x - (wide() ? 210 / view.k : 0); view.y = y + (wide() ? 0 : ($('#sheet').offsetHeight - (S.follow ? 170 : 0)) / 2 / view.k); clampV(); }
+
+const ptr = new Map(); let moved = 0, pinch = 0, tracking = false;
+cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]); if (ptr.size === 1) moved = 0; pinch = 0; });
+cv.addEventListener('pointermove', e => {
+  const o = ptr.get(e.pointerId); if (!o) return; const n = [e.clientX, e.clientY];
+  if (ptr.size === 1) { moved += Math.hypot(n[0] - o[0], n[1] - o[1]); if (moved > 6) { view.x -= (n[0] - o[0]) / view.k; view.y -= (n[1] - o[1]) / view.k; track(false); clampV(); } }
+  ptr.set(e.pointerId, n);
+  if (ptr.size === 2) { moved = 99; const [a, b] = [...ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; if (pinch) { zoom(d / pinch[0], ...m); view.x -= (m[0] - pinch[1]) / view.k; view.y -= (m[1] - pinch[2]) / view.k; track(false); clampV(); } pinch = [d, ...m]; }
+});
+const up = e => { if (!ptr.delete(e.pointerId)) return; pinch = 0; if (e.type === 'pointerup' && moved < 8 && !ptr.size) tap(e.clientX, e.clientY); };
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+function zoom(f, sx, sy) { const x = (sx - W / 2) / view.k + view.x, y = (sy - H / 2) / view.k + view.y; view.k = Math.max(.25, Math.min(45, view.k * f)); view.x = x - (sx - W / 2) / view.k; view.y = y - (sy - H / 2) / view.k; clampV(); }
+cv.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(-e.deltaY * .0015), e.clientX, e.clientY); }, { passive: false });
+document.addEventListener('gesturestart', e => e.preventDefault());
+function segD(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))); return [Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy), t]; }
+function tap(sx, sy) {
+  if (!net) return; const p = [(sx - W / 2) / view.k + view.x, (sy - H / 2) / view.k + view.y], lim = 20 / view.k; let best = null, bd = lim;
+  const test = (ns, f, bias) => { let q = null; for (const n of ns) { const r = C.toWorld(net.lon[n], net.lat[n]); if (q) { const d = segD(p, q, r)[0] + bias / view.k; if (d < bd) { bd = d; best = f; } } q = r; } };
+  net.lifts.forEach(l => test(l.nodes, { t: 'lift', id: l.id }, 0)); net.pistes.forEach(P => P.area || test(P.nodes, { t: 'run', id: P.run.id }, 2));
+  if (!best) net.pistes.forEach(P => P.area && test(P.nodes, { t: 'run', id: P.run.id }, 2));
+  const [lon, lat] = unscr(sx, sy); select(best || { t: 'pt', lon, lat, name: 'Point sur la carte' });
+}
+
+/* ---------- Lieux ---------- */
+const liftName = l => `${l.type} ${l.name || 'sans nom'}`;
+const runName = r => r.conn && !r.name ? 'Liaison' : r.name ? `${r.name}${r.ref && r.ref !== r.name ? ' (' + r.ref + ')' : ''}` : r.ref ? 'Piste ' + r.ref : 'Piste sans nom';
+function stopInfo(s) {
+  if (!s) return { name: 'À choisir', sub: 'Touchez pour chercher, ou touchez la carte' };
+  if (s.t === 'me') return { name: 'Ma position', sub: me ? 'GPS à ' + Math.round(me.acc) + ' m près' : 'GPS en attente' };
+  if (s.t === 'lift') { const l = net && net.byLift.get(s.id); return l ? { name: liftName(l), sub: 'Remontée à prendre' } : { name: s.name || 'Remontée absente de la carte', sub: '' }; }
+  if (s.t === 'run') { const r = net && net.byRun.get(s.id); return r ? { name: runName(r), sub: r.label && !r.conn ? 'Piste ' + r.label + ' à descendre' : 'À parcourir' } : { name: s.name || 'Piste absente de la carte', sub: '' }; }
+  return { name: s.name || 'Point', sub: s.sub || '' };
+}
+function stopPos(s) {
+  if (!s || !net) return null; if (s.t === 'me') return me ? [me.lon, me.lat] : null; if (s.t === 'pt') return [s.lon, s.lat];
+  const n = s.t === 'lift' ? (net.byLift.get(s.id) || {}).bottom : (net.byRun.get(s.id) || {}).top; return n == null ? null : [net.lon[n], net.lat[n]];
+}
+const IC = {
+  lift: '<span class="ic sq"><svg viewBox="0 0 24 24"><path d="M3 7 21 3M12 5v5M6 10h12v9H6zM12 10v9"/></svg></span>',
+  walk: '<span class="ic" style="background:#7a3d00"><svg viewBox="0 0 24 24"><path d="M13 4v.1M12 8l-2 6 4 2v5M10 14l-3 7M12 8l4 4"/></svg></span>',
+  pause: '<span class="ic" style="background:#7a3d00"><svg viewBox="0 0 24 24"><path d="M5 9h11v6a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4zM16 10h2a2 2 0 0 1 0 5h-2M8 5V3M12 5V3"/></svg></span>',
+  pt: '<span class="ic" style="background:#56617a"><svg viewBox="0 0 24 24"><path d="M12 21s-6-6-6-11a6 6 0 0 1 12 0c0 5-6 11-6 11z"/></svg></span>'
+};
+const runIc = (c, r) => `<span class="ic" style="background:${c}">${esc(String(r || '').slice(0, 3))}</span>`;
+IC.link = runIc('#6b7280', '');
+
+function select(s) {
+  if (s.t === 'lift') { const l = net.byLift.get(s.id); sel = { s, nodes: [l.nodes] }; }
+  else if (s.t === 'run') sel = { s, nodes: net.byRun.get(s.id).ways.map(w => w.nodes) };
+  else sel = { s, lon: s.lon, lat: s.lat };
+  if (hPos === 0) setH(1); card(); draw();
+}
+function card() {
+  const el = $('#card'); if (!sel) { el.hidden = true; return; }
+  const s = sel.s, i = stopInfo(s); let ic = IC.pt, sub = '', extra = '';
+  if (s.t === 'lift') { const l = net.byLift.get(s.id), z = net.el[l.top], a = net.el[l.bottom]; ic = IC.lift; sub = `${DUR(l.dur)}, ${KM(l.len)}${z != null ? `, ${Math.round(a)} à ${Math.round(z)} m` : ''}`; }
+  else if (s.t === 'run') { const r = net.byRun.get(s.id); ic = runIc(r.color, r.ref); sub = `${r.label && !r.conn ? 'Piste ' + r.label + ', ' : ''}${r.len ? KM(r.len) : 'zone de glisse'}${r.drop > 9 ? `, ${r.drop} m de dénivelé` : ''}`; }
+  else { const z = net.eleAt(s.lon, s.lat); sub = z == null ? '' : Math.round(z) + ' m d’altitude'; }
+  if (s.t !== 'pt') { const k = s.t + ':' + s.id, off = (S.rules[k] || {}).off === day(); extra = `<div class="row"><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée aujourd’hui' : 'Signaler fermée'}</button></div>`; }
+  else extra = `<div class="row"><button class="sec" data-a="friendHere">Un ami est ici</button></div>`;
+  el.innerHTML = `<div class="hd">${ic}<div><b>${esc(i.name)}</b><div class="soft">${esc(sub)}</div></div><button data-a="unsel" aria-label="Fermer la fiche">✕</button></div>
+  <div class="row"><button class="sec" data-a="from">Départ</button><button class="pri" data-a="via">Étape</button><button class="sec" data-a="to">Arrivée</button></div>${extra}`;
+  el.hidden = false;
+}
+
+/* ---------- Panneau ---------- */
+let hPos = 1; const hs = () => wide() ? ['26px', '55dvh', '94dvh'] : ['calc(76px + var(--b))', '46dvh', 'calc(100dvh - var(--t) - 40px)'];
+function setH(i) { hPos = i; document.documentElement.style.setProperty('--h', hs()[i]); }
+{ let y0 = null; const gr = $('#grip'); gr.onpointerdown = e => { y0 = e.clientY; gr.setPointerCapture(e.pointerId); }; gr.onpointerup = e => { if (y0 == null) return; const d = e.clientY - y0; y0 = null; if (Math.abs(d) < 8) setH(hPos === 1 ? 2 : 1); else setH(Math.max(0, Math.min(2, hPos + (d > 0 ? -1 : 1)))); }; gr.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setH((hPos + 1) % 3); } }; }
+const standalone = () => navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function render() {
+  document.querySelectorAll('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  $('#body').innerHTML = !net && tab !== 'friends' ? first() : { route: vRoute, friends: vFriends, hours: vHours, data: vData }[tab]();
+  $('#btnFit').hidden = !(S.cur && !S.cur.error); card(); guide(); draw();
+}
+const progress = () => { const p = $('#body progress'), m = $('#lm'); if (p) p.value = loading.p; if (m) m.textContent = loading.m; };
+const loadBox = () => `<p id="lm">${esc(loading.m)}</p><progress max="100" value="${loading.p}"></progress><p class="soft">Gardez l’app ouverte. Une à trois minutes selon le réseau.</p>`;
+function first() {
+  if (loading) return '<h2>Préparation de la carte</h2>' + loadBox();
+  if (iOS && !standalone()) return `<h2>Installez d’abord l’app</h2><ol><li>Dans Safari, touchez Partager, puis « Sur l’écran d’accueil ».</li><li>Fermez Safari et ouvrez l’app avec sa nouvelle icône.</li><li>Téléchargez la carte depuis l’app installée.</li></ol><p class="soft">Safari et l’app installée ont chacun leur mémoire : une carte téléchargée ici ne serait pas dans l’app.</p><button class="sec wide" data-a="dl">Télécharger quand même ici</button>`;
+  return `<h2>Téléchargez la carte du domaine</h2><p>Pistes, remontées et relief, côté France et côté Suisse. À faire une fois, en Wi-Fi si possible. Ensuite, tout fonctionne sans réseau.</p><button class="pri wide" data-a="dl">Télécharger la carte</button><p><button class="sec wide" data-a="imp">Importer un fichier de carte</button></p>`;
+}
+function vRoute() {
+  const n = S.stops.length;
+  const rows = S.stops.map((s, i) => { const f = stopInfo(s), end = i === 0 || i === n - 1;
+    return `<div class="stop"><span class="ic" ${s ? '' : 'style="background:#9aa3b5"'}>${i === 0 ? 'D' : i === n - 1 ? 'A' : i}</span><button class="nm" data-a="pick" data-i="${i}">${esc(f.name)}<span>${esc(i === 0 && s && s.t !== 'me' ? 'Départ' : f.sub)}</span></button>
+    <span class="ops">${end ? (s && i ? `<button data-a="clr" data-i="${i}" aria-label="Effacer">✕</button>` : '') : `<button data-a="mv" data-i="${i}" data-d="-1" aria-label="Monter" ${i === 1 ? 'disabled style="opacity:.25"' : ''}>↑</button><button data-a="mv" data-i="${i}" data-d="1" aria-label="Descendre" ${i === n - 2 ? 'disabled style="opacity:.25"' : ''}>↓</button><button data-a="rm" data-i="${i}" aria-label="Supprimer">✕</button>`}</span>
+    ${end ? '' : `<select data-pause="${i}" aria-label="Pause à cette étape">${[0, 15, 30, 45, 60, 90].map(m => `<option value="${m}" ${(s.pause || 0) === m ? 'selected' : ''}>${m ? 'Pause de ' + m + ' min' : 'Sans pause'}</option>`).join('')}</select>`}</div>`; }).join('');
+  let h = `${rows}<div class="row"><button class="sec" data-a="add">+ Étape</button><button class="sec" data-a="loop">Boucle vers le départ</button></div>
+  <div class="row"><label>Heure de départ<input type="time" id="fDep" value="${esc(S.depart)}"></label><label>Être arrivé avant<input type="time" id="fLim" value="${esc(S.limit)}"></label></div>
+  <p class="soft">${S.depart ? '<button class="sec" data-a="nowDep">Partir maintenant</button>' : 'Sans heure de départ, le calcul part de maintenant (ou de 09:00 la nuit).'}</p>
+  <button class="pri wide" data-a="calc">Calculer l’itinéraire</button>`;
+  return h + `<div id="res">${vResult()}</div>`;
+}
+function vResult() {
+  const r = S.cur; let h = '';
+  if (r && r.error) h += `<div class="warn err">${esc(r.msg)}</div>`;
+  else if (r) {
+    const L = r.legs, sum = (f, k) => L.filter(f).reduce((a, l) => a + (l[k] || 0), 0), late = sec(r.limit) != null && r.end > sec(r.limit);
+    h += `<div class="sum"><div><b>${HM(r.start)} à ${HM(r.end)}</b>${DUR(r.end - r.start)}</div><div><b>${L.filter(l => l.kind === 'lift').length}</b>remontées</div><div><b>${KM(sum(l => l.kind === 'run', 'len'))}</b>de pistes</div></div>
+    ${late ? `<div class="warn err">Arrivée ${HM(r.end)}, après votre limite de ${esc(r.limit)}.</div>` : ''}
+    ${r.last ? `<div class="warn">${r.last}</div>` : ''}${(r.warn || []).map(w => `<div class="warn">${esc(w)}</div>`).join('')}
+    ${L.some(l => l.label === 'noire') ? '<div class="warn">Cet itinéraire passe par une piste noire.</div>' : ''}
+    ${L.some(l => l.kind === 'walk' && !/^Rejoindre/.test(l.name)) ? '<div class="warn">Traversée de village à faire à pied ou en navette : vérifiez l’accès sur place.</div>' : ''}
+    <div class="row">${S.follow ? '<button class="sec" data-a="stop">Arrêter le guidage</button>' : '<button class="pri" data-a="go">Démarrer</button>'}<button class="sec" data-a="keep">Enregistrer</button></div>
+    ${L.map((l, i) => legRow(l, i)).join('')}`;
+  }
+  h += `<h2>Mes itinéraires</h2>` + (S.saved.length ? S.saved.map((x, i) => `<div class="li">${IC.pt}<div><b>${esc(x.name)}</b><small>${DUR(x.cur.end - x.cur.start)}, ${x.cur.legs.filter(l => l.kind === 'lift').length} remontées</small></div><span class="act"><button class="sec" data-a="open" data-i="${i}">Ouvrir</button><button data-a="del" data-i="${i}" aria-label="Supprimer">✕</button></span></div>`).join('') : '<p class="soft">Un itinéraire enregistré reste disponible sans réseau.</p>');
+  return h;
+}
+const legName = l => l.kind === 'lift' ? `${l.type} ${l.name || 'sans nom'}` : l.kind === 'run' ? (l.name || (l.ref ? 'Piste ' + l.ref : l.label === 'liaison' ? 'Liaison' : `Piste ${l.label || ''} sans nom`)) : l.name;
+const legIc = l => l.kind === 'run' ? runIc(l.color, l.ref) : IC[l.kind] || IC.link;
+const legSub = l => l.kind === 'pause' ? DUR(l.t1 - l.t0) : l.kind === 'lift' ? `${l.down ? 'En descente, ' : ''}${DUR(l.t1 - l.t0)} avec l’attente${l.drop ? `, ${Math.abs(l.drop)} m` : ''}` : `${l.kind === 'run' && l.label && l.name ? 'Piste ' + l.label + ', ' : ''}${KM(l.len)}, ${DUR(l.t1 - l.t0)}${l.kind === 'run' && l.drop > 9 ? `, −${l.drop} m` : ''}`;
+const legRow = (l, i) => `<button class="leg ${S.follow && i === S.leg ? 'cur' : ''}" data-a="leg" data-i="${i}"><time>${HM(l.t0)}</time>${legIc(l)}<span><b>${esc(legName(l))}</b><small>${esc(legSub(l).replace('liaison, ', ''))}</small></span></button>`;
+const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'à l’instant' : m < 60 ? `il y a ${m} min` : m < 1440 ? `il y a ${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}` : `il y a ${Math.floor(m / 1440)} j`; };
+function vFriends() {
+  return `<h2>Ajouter la position d’un ami</h2><label>Prénom<input id="fName" autocomplete="off" maxlength="30"></label><label>Lien ou coordonnées reçus<textarea id="fPos" rows="2" placeholder="Lien Plans, Google Maps ou WhatsApp, ou 46.19, 6.77"></textarea></label>
+  <div id="fErr"></div><button class="pri wide" data-a="addF" style="margin-top:10px">Placer sur la carte</button>
+  <h2>Mes amis</h2>${S.friends.length ? S.friends.map((f, i) => { const d = me ? C.dist(me.lon, me.lat, f.lon, f.lat) : null; return `<div class="li">${runIc('#c2188f', f.name.trim().slice(0, 2))}<div><b>${esc(f.name)}</b><small>Position reçue ${ago(f.at)}${d != null ? ', à ' + KM(d) : ''}</small></div><button data-a="delF" data-i="${i}" aria-label="Supprimer">✕</button></div><div class="row" style="margin-top:6px"><button class="pri" data-a="join" data-i="${i}">Rejoindre</button><button class="sec" data-a="viaF" data-i="${i}">Étape</button><button class="sec" data-a="updF" data-i="${i}">Actualiser</button></div>`; }).join('') : '<p class="soft">Aucun ami placé pour l’instant.</p>'}
+  <h2>Obtenir la position depuis l’iPhone</h2><ol><li>Le plus simple : votre ami ouvre Plans, touche son point bleu, puis partage sa position par message.</li><li>Copiez le lien reçu et collez-le ci-dessus.</li><li>Si le lien est court et n’est pas reconnu, ouvrez-le dans Plans ou Google Maps et copiez les coordonnées affichées.</li><li>Depuis Localiser, repérez l’endroit, touchez-le ici sur la carte, puis « Un ami est ici ».</li></ol>
+  <p class="soft">La position ne se met pas à jour toute seule : demandez-en une nouvelle si votre ami bouge.</p>`;
+}
+let hq = '';
+function vHours() {
+  const inR = new Set((S.cur && S.cur.legs || []).filter(l => l.kind === 'lift').map(l => l.id)), q = C.norm(hq);
+  const has = l => S.rules['lift:' + l.id] && (S.rules['lift:' + l.id].close || S.rules['lift:' + l.id].off === day());
+  const list = net.lifts.filter(l => l.name && (!q || C.norm(liftName(l)).includes(q))).sort((a, b) => (inR.has(b.id) - inR.has(a.id)) || (!!has(b) - !!has(a)) || a.name.localeCompare(b.name, 'fr')).slice(0, q ? 60 : 200);
+  const runsOff = Object.entries(S.rules).filter(([k, r]) => /^run/.test(k) && r.off === day()).map(([k]) => [k, net.byRun.get(+k.slice(4))]).filter(x => x[1]);
+  return `<div class="row"><label>Fermeture par défaut<input type="time" id="fClose" value="${esc(S.close)}"></label><label>Attente par remontée<select id="fWait">${[0, 2, 4, 6, 10, 15].map(m => `<option value="${m}" ${S.wait === m ? 'selected' : ''}>${m} min</option>`).join('')}</select></label></div>
+  <label>Mon rythme de ski<select id="fSki">${[['calme', 'Calme, 13 km/h'], ['normal', 'Normal, 20 km/h'], ['rapide', 'Rapide, 30 km/h']].map(([v, s]) => `<option value="${v}" ${S.ski === v ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+  <div class="warn">Les heures ne viennent pas des stations. Reportez celles des panneaux, surtout pour les liaisons entre la France et la Suisse.</div>
+  ${runsOff.length ? '<h2>Pistes fermées aujourd’hui</h2>' + runsOff.map(([k, r]) => `<div class="li">${runIc(r.color, r.ref)}<div><b>${esc(runName(r))}</b></div><button class="sec" data-a="off" data-k="${k}">Rouvrir</button></div>`).join('') : ''}
+  <h2>Remontées</h2><input id="hq" type="search" placeholder="Chercher une remontée" value="${esc(hq)}">
+  <div id="hl">${list.map(l => { const k = 'lift:' + l.id, r = S.rules[k] || {}, off = r.off === day(); return `<div class="li">${IC.lift}<div><b>${esc(l.name)}</b><small>${esc(l.type)}${inR.has(l.id) ? ', sur l’itinéraire' : ''}</small></div><span class="act"><input type="time" data-close="${k}" value="${esc(r.close || '')}" aria-label="Fermeture de ${esc(l.name)}"><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée' : 'Ouverte'}</button></span></div>`; }).join('') || '<p class="soft">Aucune remontée trouvée.</p>'}</div>
+  <p class="soft">Case vide : heure par défaut. « Fermée » ne vaut que pour aujourd’hui.</p>`;
+}
+function vData() {
+  const d = t => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+  return `<h2>Carte sur ce téléphone</h2>${loading ? loadBox() : `<div class="sum"><div><b>${net.lifts.length}</b>remontées</div><div><b>${net.runs.filter(r => r.name || r.ref).length}</b>pistes nommées</div></div>
+  <p>Téléchargée le ${d(meta.at)}. Disponible sans réseau.</p>${meta.relief ? '' : '<div class="warn err">Le relief n’a pas pu être téléchargé. Le sens de certaines pistes et les durées sont moins sûrs : actualisez la carte.</div>'}
+  <button class="sec wide" data-a="dl">Actualiser la carte</button><div class="row"><button class="sec" data-a="exp">Exporter le fichier</button><button class="sec" data-a="imp">Importer</button></div>`}
+  <h2>Avant de partir</h2><ol><li>Calculez puis enregistrez l’itinéraire.</li><li>Passez en mode avion et rouvrez l’app depuis son icône.</li><li>Vérifiez que la carte et l’itinéraire s’affichent. Le GPS fonctionne aussi en mode avion.</li></ol>
+  <h2>À savoir</h2><p>L’ouverture réelle des pistes et des remontées n’est pas connue de l’app. La signalisation et les consignes des pisteurs priment toujours.</p>
+  <p class="soft">Pistes et remontées : © contributeurs <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, licence ODbL. Relief : <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles</a>, Mapzen et sources associées. App personnelle, sans lien avec les stations.</p>`;
+}
+
+/* ---------- Recherche ---------- */
+let pick = null;
+function openSearch(i, insert) { pick = { i, insert }; $('#search').hidden = false; $('#q').value = ''; results(); $('#q').focus(); }
+let hits = [];
+function results() {
+  const q = C.norm($('#q').value), ws = q.split(' ').filter(Boolean); hits = [];
+  const ok = s => { const n = C.norm(s); return ws.every(w => n.includes(w)); }, add = (s, ic, name, sub, pr) => hits.push({ s, ic, name, sub, pr: pr - (q && C.norm(name).startsWith(q) ? 5 : 0) });
+  if (!q || ok('ma position')) add({ t: 'me' }, IC.pt, 'Ma position', me ? 'GPS actif' : 'GPS', 0);
+  S.friends.forEach(f => (!q || ok(f.name)) && add({ t: 'pt', lon: f.lon, lat: f.lat, name: f.name, sub: 'Ami' }, runIc('#c2188f', f.name.slice(0, 2)), f.name, 'Position reçue ' + ago(f.at), 1));
+  net.places.forEach(p => { const v = p.rank === 'town' || p.rank === 'village'; if (q ? ok(p.name) : v) add({ t: 'pt', lon: p.lon, lat: p.lat, name: p.name }, IC.pt, p.name, { place: v ? 'Village' : 'Lieu-dit', resto: 'Restaurant ou refuge', peak: 'Sommet' }[p.kind], v ? 2 : 6); });
+  if (q) { net.lifts.forEach(l => l.name && ok(l.type + ' ' + l.name) && add({ t: 'lift', id: l.id, name: liftName(l) }, IC.lift, l.name, l.type, 3)); net.runs.forEach(r => (r.name || r.ref) && ok(`piste ${r.label} ${r.name} ${r.ref}`) && add({ t: 'run', id: r.id, name: runName(r) }, runIc(r.color, r.ref), runName(r), r.conn ? 'Liaison' : `Piste ${r.label}${r.len ? ', ' + KM(r.len) : ''}`, 4)); }
+  hits.sort((a, b) => a.pr - b.pr || a.name.localeCompare(b.name, 'fr')); hits = hits.slice(0, 80);
+  $('#qRes').innerHTML = hits.map((h, i) => `<button class="li" data-a="hit" data-i="${i}">${h.ic}<span><b>${esc(h.name)}</b><small>${esc(h.sub)}</small></span><span></span></button>`).join('') || '<p class="soft">Rien trouvé. Vous pouvez aussi toucher l’endroit sur la carte.</p>';
+}
+$('#q').oninput = results; $('#qClose').onclick = () => { $('#search').hidden = true; };
+
+/* ---------- Itinéraire ---------- */
+const changed = () => { if (!S.follow) S.cur = null; save(); render(); };
+function setStop(i, s) { S.stops[i] = s; changed(); }
+function via(s) { S.stops.splice(S.stops.length - 1, 0, Object.assign({ pause: 0 }, s)); changed(); toast('Étape ajoutée : ' + stopInfo(s).name); }
+async function needMe() {
+  if (me && Date.now() - me.at < 30000) return true;
+  gps(true); if (!navigator.geolocation) { toast(gpsErr); return false; }
+  toast('Recherche de votre position GPS…');
+  const p = await new Promise(r => navigator.geolocation.getCurrentPosition(r, e => { if (e.code === 1) gpsErr = GPSNO; r(null); }, { enableHighAccuracy: true, maximumAge: 20000, timeout: 15000 }));
+  if (p) setMe(p); $('#toast').hidden = true;
+  if (me && Date.now() - me.at < 600000) return true;           // immobile : la dernière position reste bonne
+  toast(gpsErr || 'Position GPS introuvable. Choisissez un départ sur la carte.'); return false;
+}
+async function calc(stops, t0) {
+  const st = (stops || S.stops).filter(Boolean); if (st.length < 2) { toast('Choisissez au moins une étape ou une arrivée.'); return false; }
+  if (st.some(s => s.t === 'me') && !await needMe()) return false;
+  const real = st.map(s => s.t === 'me' ? { t: 'pt', lon: me.lon, lat: me.lat, name: 'Ma position' } : Object.assign({}, s, { name: stopInfo(s).name }));
+  for (const s of real) if (s.t === 'pt' && !C.inArea({ lon: s.lon, lat: s.lat })) { S.cur = { error: true, msg: `${s.name} est en dehors des Portes du Soleil.` }; save(); render(); return false; }
+  const o = opts(), t = t0 ?? startTime(); let r = C.plan(net, real, t, o);
+  if (r.error) {
+    const nm = real[r.at] ? real[r.at].name : 'cette étape', free = C.plan(net, real, Math.min(t, 9 * 3600), Object.assign({}, o, { rules: new Map(), close: 86400 }));
+    let msg = `Aucun passage trouvé jusqu’à « ${nm} » avec les pistes connues de la carte. Essayez un point plus proche d’une remontée ou d’une piste.`;
+    if (!free.error) {
+      const off = free.legs.filter(l => (l.kind === 'lift' || l.kind === 'run') && (o.rules.get(l.kind + ':' + l.id) || {}).off).map(legName);
+      msg = off.length ? `« ${nm} » n’est pas accessible : ${off.join(', ')} est signalé fermé et il n’y a pas d’autre passage à temps.` : `Trop tard pour « ${nm} » : en partant à ${HM(t)}, une remontée du trajet serait déjà fermée.`;
+    }
+    r = { error: true, msg }; S.cur = r; save(); render(); return false;
+  }
+  r.limit = S.limit; r.stops = real;
+  const A = real[real.length - 1], ap = stopPos(A), k = real.length - 2, lim = Math.min(sec(S.limit) ?? 86400, 86400);
+  if (ap && k >= 1) {
+    const leg = r.legs.filter(l => l.stage === k && l.pts.length).pop(), p = leg && leg.pts[leg.pts.length - 1];
+    if (p) { const d = C.lastDeparture(net, { lon: p[0], lat: p[1] }, { lon: ap[0], lat: ap[1] }, r.arrive[k], lim, o); if (d) r.last = d.lifts ? `Quittez « ${esc(real[k].name)} » au plus tard à <b>${HM(d.t)}</b> pour rejoindre « ${esc(A.name)} » (${d.lifts} remontée${d.lifts > 1 ? 's' : ''} à prendre).` : `Retour de « ${esc(real[k].name)} » sans remontée à prendre.`; }
+  }
+  S.cur = r; S.leg = 0; save(); render(); return true;
+}
+
+/* ---------- GPS et guidage ---------- */
+let watch = null, gpsErr = '', lock = null;
+const GPSNO = 'Accès au GPS refusé. Autorisez-le dans Réglages, Confidentialité et sécurité, Service de localisation.';
+const setMe = p => { me = { lon: p.coords.longitude, lat: p.coords.latitude, acc: p.coords.accuracy, at: Date.now() }; gpsErr = ''; draw(); };
+function gps(on) {
+  if (!navigator.geolocation) { gpsErr = 'Ce navigateur ne donne pas accès au GPS.'; return; }
+  if (!on) { if (watch != null) navigator.geolocation.clearWatch(watch); watch = null; return; }
+  gpsErr = ''; if (watch != null) return;
+  watch = navigator.geolocation.watchPosition(p => {
+    setMe(p);
+    if (S.follow) advance(); if (tracking) center(me.lon, me.lat); draw();
+  }, e => { if (e.code === 1) { gpsErr = GPSNO; gps(false); toast(gpsErr); } }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 });
+}
+function track(on) { tracking = on; $('#btnMe').classList.toggle('on', on); }
+const awake = async () => { try { if (S.follow && navigator.wakeLock && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch (e) { /* facultatif */ } };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { awake(); if (S.follow) guide(); } });
+function where(l) {                        // distance à l'étape et fraction parcourue
+  const p = [me.lon * 77000, me.lat * 111195], P = (l.approach || []).concat(l.pts); let best = 1e9, at = 0, acc = 0;
+  for (let i = 1; i < P.length; i++) { const a = [P[i - 1][0] * 77000, P[i - 1][1] * 111195], b = [P[i][0] * 77000, P[i][1] * 111195], L = Math.hypot(b[0] - a[0], b[1] - a[1]), [d, t] = segD(p, a, b); if (d < best) { best = d; at = acc + t * L; } acc += L; }
+  return { d: best, f: acc ? at / acc : 0, left: acc - at };
+}
+let pos = { f: 0, left: 0 };
+function advance() {
+  const L = S.cur.legs; if (!me || me.acc > 150) return;
+  const tol = 45 + Math.min(me.acc, 60); let hit = null;
+  const ahead = [], cap = Math.min(L.length, S.leg + 3);
+  for (let i = S.leg; i < cap; i++) if (L[i].pts.length > 1) { const w = where(L[i]); ahead.push([i, w]); }
+  const cur = ahead.find(a => a[0] === S.leg);
+  if (cur && cur[1].d < tol && cur[1].f < .985) hit = cur;
+  else hit = ahead.filter(a => a[0] > S.leg && a[1].d < tol).sort((a, b) => a[0] - b[0])[0] || (cur && cur[1].d < tol ? cur : null);
+  if (hit) { if (hit[0] !== S.leg) { S.leg = hit[0]; save(); if (tab === 'route') render(); } pos = hit[1]; offBy = 0; }
+  else offBy = ahead.length ? Math.min(...ahead.map(a => a[1].d)) : 0;
+  if (Date.now() - backAt > 90000) returnBy();
+  guide();
+}
+function returnBy() {
+  backAt = Date.now(); const st = S.cur.stops, A = st && st[st.length - 1], ap = A && stopPos(A); if (!ap || !me || !net) return;
+  back = C.lastDeparture(net, me, { lon: ap[0], lat: ap[1] }, nowS(), sec(S.limit) ?? 86400, opts()) || 'non';
+}
+function guide() {
+  const el = $('#guide'); if (!S.follow || !S.cur || S.cur.error) { el.hidden = true; return; }
+  const L = S.cur.legs, l = L[S.leg], n = L[S.leg + 1], left = (l.t1 - l.t0) * (1 - (l.pts.length ? pos.f : 0)), eta = nowS() + left + (S.cur.end - l.t1), lim = sec(S.limit);
+  const A = S.cur.stops[S.cur.stops.length - 1];
+  let al = ''; if (offBy > 130) al = `Vous êtes à ${KM(offBy)} de l’itinéraire.`; else if (lim != null && eta > lim) al = `Arrivée estimée après ${esc(S.limit)}.`;
+  else if (back === 'non') al = `Aucun trajet à temps vers ${esc(A.name)}.`; else if (back && back.lifts) al = `Dernier départ direct vers ${esc(A.name)} : ${HM(back.t)}.`;
+  el.innerHTML = `<div class="now">${legIc(l)}<div><b>${esc(legName(l))}</b>${esc(legSub(l).replace('liaison, ', ''))}</div><div class="big">${l.kind === 'lift' || l.kind === 'pause' ? DUR(left) : KM(l.pts.length ? pos.left || l.len : l.len)}</div></div>
+  <div class="nxt"><span>${n ? 'Puis ' + esc(legName(n)) : 'Dernière étape'}</span><span>Arrivée ${HM(eta)}</span></div>${al ? `<div class="al">${al}</div>` : ''}
+  <div class="row"><button data-a="prevL" aria-label="Étape précédente">◀</button><button data-a="nextL" aria-label="Étape suivante">▶</button><button class="${offBy > 130 ? 'pri' : ''}" data-a="redo">Recalculer</button><button data-a="stop">Arrêter</button></div>`;
+  el.hidden = false;
+}
+
+/* ---------- Amis ---------- */
+let upd = null;
+function addFriend() {
+  const name = $('#fName').value.trim(), p = C.parsePosition($('#fPos').value), err = m => { $('#fErr').innerHTML = `<div class="warn err">${m}</div>`; };
+  if (!name) return err('Indiquez un prénom.');
+  if (p.error === 'court') return err('Ce lien court ne contient pas la position. Ouvrez-le dans Plans ou Google Maps, copiez les coordonnées affichées, puis collez-les ici.');
+  if (p.error) return err('Position non reconnue. Collez un lien Plans ou Google Maps, ou des coordonnées comme 46.1923, 6.7741.');
+  if (!C.inArea(p)) return err('Cette position est en dehors des Portes du Soleil.');
+  putFriend(name, p); render(); if (net) center(p.lon, p.lat, 4); toast(name + ' est sur la carte.');
+}
+function putFriend(name, p) { const f = { name, lon: p.lon, lat: p.lat, at: Date.now() }, i = S.friends.findIndex(x => C.norm(x.name) === C.norm(name)); i < 0 ? S.friends.push(f) : S.friends[i] = f; upd = null; save(); }
+const fStop = f => ({ t: 'pt', lon: f.lon, lat: f.lat, name: f.name, sub: 'Ami' });
+
+/* ---------- Actions ---------- */
+const A = {
+  dl: download, unsel() { sel = null; card(); draw(); },
+  from() { const s = sel.s; sel = null; tab = 'route'; setStop(0, s); }, via() { const s = sel.s; sel = null; tab = 'route'; via(s); }, to() { const s = sel.s; sel = null; tab = 'route'; setStop(S.stops.length - 1, s); },
+  friendHere() { const s = sel.s; sel = null; tab = 'friends'; if (hPos !== 2) setH(2); render(); $('#fPos').value = `${s.lat.toFixed(6)}, ${s.lon.toFixed(6)}`; $('#fName').value = upd || ''; $('#fName').focus(); },
+  off(d) { const r = S.rules[d.k] || (S.rules[d.k] = {}); r.off = r.off === day() ? '' : day(); if (!S.follow) S.cur = null; save(); render(); if (S.follow) toast('Noté. Touchez « Recalculer » pour en tenir compte.'); },
+  pick(d) { openSearch(+d.i); }, add() { openSearch(S.stops.length - 1, true); }, clr(d) { setStop(+d.i, null); }, rm(d) { S.stops.splice(+d.i, 1); changed(); },
+  mv(d) { const i = +d.i, j = i + +d.d; [S.stops[i], S.stops[j]] = [S.stops[j], S.stops[i]]; changed(); },
+  async loop() { const s = S.stops[0]; if (s && s.t === 'me') { if (!await needMe()) return; setStop(S.stops.length - 1, { t: 'pt', lon: me.lon, lat: me.lat, name: 'Retour au départ' }); } else if (s) setStop(S.stops.length - 1, Object.assign({}, s, { pause: 0 })); },
+  nowDep() { S.depart = ''; changed(); }, async calc() { S.follow = false; if (await calc()) { if (hPos === 2) setH(1); fitRoute(); } const r = $('#res'); if (r && S.cur) r.scrollIntoView({ block: 'start' }); },
+  hit(d) { const s = hits[d.i].s; $('#search').hidden = true; if (pick.insert) via(s); else setStop(pick.i, Object.assign({}, S.stops[pick.i] && S.stops[pick.i].pause ? { pause: S.stops[pick.i].pause } : {}, s)); const p = stopPos(s); if (p) center(p[0], p[1], 3); },
+  leg(d) { const l = S.cur.legs[d.i]; if (l.pts.length) { setH(1); fit(l.pts); } },
+  keep() { const r = S.cur, n = r.stops, name = `${n[0].name} → ${n[n.length - 1].name}`; S.saved.unshift({ name, at: Date.now(), stops: r.stops, cur: r }); save(); render(); toast('Itinéraire enregistré, disponible sans réseau.'); },
+  open(d) { const x = S.saved[d.i]; S.follow = false; S.cur = JSON.parse(JSON.stringify(x.cur)); S.stops = JSON.parse(JSON.stringify(x.stops)); S.leg = 0; save(); render(); $('#body').scrollTop = 0; setH(1); fitRoute(); },
+  del(d) { const x = S.saved.splice(+d.i, 1)[0]; save(); render(); toast('« ' + x.name + ' » supprimé.'); },
+  go() { S.follow = true; S.leg = 0; offBy = 0; back = null; backAt = 0; pos = { f: 0, left: 0 }; save(); gps(true); track(true); awake(); setH(0); render(); if (me) { advance(); center(me.lon, me.lat, 6); } else fitRoute(); },
+  stop() { S.follow = false; back = null; if (lock) { lock.release().catch(() => {}); lock = null; } save(); setH(1); render(); },
+  prevL() { S.leg = Math.max(0, S.leg - 1); pos = { f: 0, left: 0 }; save(); render(); }, nextL() { S.leg = Math.min(S.cur.legs.length - 1, S.leg + 1); pos = { f: 0, left: 0 }; save(); render(); },
+  async redo() { const old = S.cur, st = old.stops, k = Math.max(1, old.legs[S.leg].stage || 1), next = [{ t: 'me' }, ...st.slice(k)]; const keepLeg = S.leg; if (await calc(next, nowS())) { S.stops = S.cur.stops.slice(); S.stops[0] = { t: 'me' }; offBy = 0; back = null; backAt = 0; pos = { f: 0, left: 0 }; save(); render(); fitRoute(); toast('Itinéraire recalculé.'); } else { const m = S.cur && S.cur.error ? S.cur.msg : ''; S.cur = old; S.leg = keepLeg; save(); render(); if (m) toast(m); } },
+  addF: addFriend, delF(d) { S.friends.splice(+d.i, 1); save(); render(); }, updF(d) { const f = S.friends[d.i]; upd = f.name; $('#fName').value = f.name; $('#fPos').value = ''; $('#fPos').focus(); $('#body').scrollTop = 0; toast('Collez la nouvelle position de ' + f.name + '.'); },
+  viaF(d) { tab = 'route'; via(fStop(S.friends[d.i])); }, async join(d) { S.stops = [{ t: 'me' }, fStop(S.friends[d.i])]; S.depart = ''; S.cur = null; S.follow = false; tab = 'route'; save(); render(); if (await calc()) { setH(1); fitRoute(); } },
+  imp() { const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,application/json'; i.onchange = async () => { try { const d = JSON.parse(await i.files[0].text()); if (!okData(d)) throw 0; loading = { p: 40, m: 'Relief…' }; render(); const z = dem || await loadDem(); await install(d, z); toast('Carte importée.'); } catch (e) { toast('Ce fichier n’est pas une carte reconnue.'); } loading = null; render(); }; i.click(); },
+  async exp() { const b = new Blob([JSON.stringify(await get('osm'))], { type: 'application/json' }), f = new File([b], 'carte-portes-du-soleil.json', { type: b.type }); try { if (navigator.canShare && navigator.canShare({ files: [f] })) return await navigator.share({ files: [f] }); } catch (e) { return; } const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = f.name; a.click(); }
+};
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a](b.dataset); });
+$('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.tab; if (hPos === 0) setH(1); sel = null; render(); $('#body').scrollTop = 0; };
+document.addEventListener('change', e => {
+  const t = e.target, set = (k, v) => { S[k] = v; save(); };
+  if (t.id === 'fDep' || t.id === 'fLim') { const k = t.id === 'fDep' ? 'depart' : 'limit'; if (S[k] === t.value) return; S[k] = t.value; if (!S.follow) S.cur = null; save(); $('#res').innerHTML = vResult(); $('#btnFit').hidden = !S.cur; draw(); }
+  else if (t.id === 'fClose') { set('close', t.value || '16:00'); stale(); } else if (t.id === 'fWait') { set('wait', +t.value); stale(); } else if (t.id === 'fSki') { set('ski', t.value); stale(); }
+  else if (t.dataset.close) { (S.rules[t.dataset.close] || (S.rules[t.dataset.close] = {})).close = t.value; save(); stale(); }
+  else if (t.dataset.pause) { S.stops[t.dataset.pause].pause = +t.value; changed(); }
+});
+const stale = () => { if (S.cur && !S.follow) { S.cur = null; save(); draw(); $('#btnFit').hidden = true; } };
+document.addEventListener('input', e => { if (e.target.id === 'hq') { hq = e.target.value; const h = document.createElement('div'); h.innerHTML = vHours(); $('#hl').innerHTML = h.querySelector('#hl').innerHTML; } });
+$('#btnMe').onclick = async () => { if (await needMe()) { track(true); center(me.lon, me.lat, 5); if (!C.inArea(me)) { track(false); toast('Vous êtes en dehors des Portes du Soleil.'); home(); } } };
+$('#btnFit').onclick = () => { track(false); fitRoute(); };
+
+/* ---------- Démarrage ---------- */
+addEventListener('resize', size); size(); setH(1); requestAnimationFrame(frame);
+setInterval(() => { if (S.follow) guide(); }, 20000);
+(async () => {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  try { const [o, d, m] = [await get('osm'), await get('dem'), await get('meta')]; if (o && m) { meta = m; build(o, d); } } catch (e) { toast('Le stockage du téléphone est inaccessible (navigation privée ?).'); }
+  render(); if (net) { S.cur && !S.cur.error ? fitRoute() : home(); if (S.follow) { gps(true); track(true); setH(0); awake(); } else if (navigator.permissions) navigator.permissions.query({ name: 'geolocation' }).then(p => p.state === 'granted' && gps(true)).catch(() => {}); }
+})();
+})();

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Itinéraires Portes du Soleil</title>
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Itinéraires PdS">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="map" aria-label="Carte des pistes et remontées"></canvas>
+<div id="top">
+  <div id="banner" hidden></div>
+  <div id="guide" hidden></div>
+</div>
+<div id="fabs">
+  <button id="btnFit" aria-label="Voir tout l'itinéraire" hidden><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  <button id="btnMe" aria-label="Ma position"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+</div>
+<section id="sheet" aria-label="Panneau">
+  <button id="grip" aria-label="Agrandir ou réduire le panneau"><i></i></button>
+  <div id="card" hidden></div>
+  <nav id="tabs">
+    <button data-tab="route" aria-current="page">Itinéraire</button>
+    <button data-tab="friends">Amis</button>
+    <button data-tab="hours">Horaires</button>
+    <button data-tab="data">Carte</button>
+  </nav>
+  <div id="body"></div>
+</section>
+<div id="search" hidden>
+  <div class="bar"><input id="q" type="search" placeholder="Remontée, piste, village, restaurant" autocomplete="off" autocorrect="off" enterkeyhint="search"><button id="qClose">Fermer</button></div>
+  <div id="qRes"></div>
+</div>
+<div id="toast" role="status" hidden></div>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
