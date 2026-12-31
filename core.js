@@ -1,24 +1,28 @@
-/* Portes du Soleil – cœur : construction du réseau, calcul d'itinéraire, lecture de positions.
+/* Skolli – cœur : construction du réseau, calcul d'itinéraire, lecture de positions.
    Aucune dépendance. Utilisable dans le navigateur (window.Core) et dans Node (module.exports). */
 (function (root) {
 'use strict';
-const BBOX = { s: 46.12, w: 6.52, n: 46.36, e: 6.96 };
-const Z = 12, N = 256 * 2 ** Z;
+const Z = 12, N = 256 * 2 ** Z, MLAT = 111195;
 const px = lon => (lon + 180) / 360 * N;
 const py = lat => { const s = Math.sin(lat * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * N; };
-const TX0 = Math.floor(px(BBOX.w) / 256), TX1 = Math.floor(px(BBOX.e) / 256);
-const TY0 = Math.floor(py(BBOX.n) / 256), TY1 = Math.floor(py(BBOX.s) / 256);
-const OX = TX0 * 256, OY = TY0 * 256;
-const DW = (TX1 - TX0 + 1) * 256, DH = (TY1 - TY0 + 1) * 256;
+/* Zone active : tout le reste s'y rapporte. À changer avec setArea avant de charger un relief ou un réseau. */
+let BBOX, TX0, TX1, TY0, TY1, OX, OY, DW, DH, MLON, AREA;
+function setArea(box, id) {
+  BBOX = box; AREA = id;
+  TX0 = Math.floor(px(box.w) / 256); TX1 = Math.floor(px(box.e) / 256); TY0 = Math.floor(py(box.n) / 256); TY1 = Math.floor(py(box.s) / 256);
+  OX = TX0 * 256; OY = TY0 * 256; DW = (TX1 - TX0 + 1) * 256; DH = (TY1 - TY0 + 1) * 256;
+  const c = Math.cos((box.s + box.n) / 2 * Math.PI / 180); MLON = MLAT * c;
+  if (root.Core) Object.assign(root.Core, dims());
+}
+const dims = () => ({ BBOX, TX0, TX1, TY0, TY1, DW, DH, MLON, MLAT, M_PER_WORLD: 40075016.686 / N * MLON / MLAT });
+setArea({ s: 46.12, w: 6.52, n: 46.36, e: 6.96 }, 'pds');
 /* Repère de la carte : pixels Mercator z12 depuis le coin nord-ouest */
 const toWorld = (lon, lat) => [px(lon) - OX, py(lat) - OY];
 const toLonLat = (x, y) => {
   const n = Math.PI - 2 * Math.PI * (y + OY) / N;
   return [(x + OX) / N * 360 - 180, 180 / Math.PI * Math.atan(Math.sinh(n))];
 };
-const MLAT = 111195, MLON = 111195 * Math.cos(46.24 * Math.PI / 180);
 const dist = (aLon, aLat, bLon, bLat) => Math.hypot((aLon - bLon) * MLON, (aLat - bLat) * MLAT);
-const M_PER_WORLD = 40075016.686 / N * Math.cos(46.24 * Math.PI / 180);
 
 function eleFrom(dem) {               // dem : Int16Array DW×DH, en mètres (-32768 = inconnu)
   if (!dem) return () => null;
@@ -57,7 +61,7 @@ const parseDur = s => {
 const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 /* Massifs voisins présents dans le cadre mais hors forfait (Praz-de-Lys, Bernex/Thollon) */
-const outside = (lon, lat) => (lat < 46.165 && lon < 6.615) || (lat > 46.312 && lon < 6.76);
+const outside = (lon, lat) => AREA === 'pds' && ((lat < 46.165 && lon < 6.615) || (lat > 46.312 && lon < 6.76));
 
 function buildNetwork(osm, ele) {
   const els = osm.elements || [], relTags = new Map(), stationIds = new Map(), places = [];
@@ -393,6 +397,6 @@ function parsePosition(txt) {
 }
 const inArea = p => p.lat > BBOX.s && p.lat < BBOX.n && p.lon > BBOX.w && p.lon < BBOX.e;
 
-root.Core = { BBOX, Z, TX0, TX1, TY0, TY1, DW, DH, toWorld, toLonLat, dist, M_PER_WORLD, eleFrom, buildNetwork, plan, search, snap, lastDeparture, parsePosition, inArea, norm, DIFF };
+root.Core = Object.assign(dims(), { Z, setArea, toWorld, toLonLat, dist, eleFrom, buildNetwork, plan, search, snap, lastDeparture, parsePosition, inArea, norm, DIFF });
 if (typeof module !== 'undefined') module.exports = root.Core;
 })(typeof window !== 'undefined' ? window : globalThis);

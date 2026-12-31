@@ -1,7 +1,7 @@
 /* Skolli – interface. Tout est calculé et stocké sur le téléphone. */
 (() => {
 'use strict';
-const C = window.Core, Share = window.Share, $ = s => document.querySelector(s);
+const C = window.Core, Share = window.Share, Areas = window.Areas, $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const day = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 const nowS = () => { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(); };
@@ -11,7 +11,7 @@ const DUR = t => { const m = Math.max(1, Math.round(t / 60)); return m < 60 ? m 
 const KM = m => m < 950 ? Math.round(m / 10) * 10 + ' m' : (m / 1000).toFixed(1).replace('.', ',') + ' km';
 
 /* ---------- État et stockage ---------- */
-const S = Object.assign({ stops: [{ t: 'me' }, null], depart: '', limit: '16:30', close: '16:00', wait: 4, ski: 'normal', rules: {}, friends: [], saved: [], cur: null, follow: false, leg: 0, name: '', db: '', group: null, mid: '', share: '', live: [] },
+const S = Object.assign({ stops: [{ t: 'me' }, null], depart: '', limit: '16:30', close: '16:00', wait: 4, ski: 'normal', rules: {}, friends: [], saved: [], cur: null, follow: false, leg: 0, name: '', db: '', group: null, mid: '', share: '', live: [], area: '', areas: {} },
   (() => { try { return JSON.parse(localStorage.getItem('pds') || '{}'); } catch (e) { return {}; } })());
 const save = () => { try { localStorage.setItem('pds', JSON.stringify(S)); } catch (e) { toast('Mémoire du téléphone pleine : supprimez un itinéraire enregistré.'); } };
 const idb = new Promise((ok, ko) => { const r = indexedDB.open('pds', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
@@ -26,34 +26,53 @@ const opts = () => ({ wait: S.wait * 60, ski: S.ski, close: sec(S.close) || 5760
 const startTime = () => sec(S.depart) ?? (nowS() > 7.5 * 3600 && nowS() < 17 * 3600 ? nowS() : 9 * 3600);
 
 /* ---------- Données ---------- */
-const B = C.BBOX, BB = `(${B.s},${B.w},${B.n},${B.e})`;
-const QUERY = `[out:json][timeout:120];way["piste:type"~"downhill|connection"]${BB}->.a;relation["piste:type"~"downhill|connection"]${BB}->.r;way(r.r)->.m;
+const query = ({ s, w, n, e }, BB = `(${s},${w},${n},${e})`) => `[out:json][timeout:120];way["piste:type"~"downhill|connection"]${BB}->.a;relation["piste:type"~"downhill|connection"]${BB}->.r;way(r.r)->.m;
 way[aerialway~"^(gondola|cable_car|mixed_lift|chair_lift|drag_lift|t-bar|j-bar|platter|rope_tow|magic_carpet)$"]${BB}->.l;way[railway=funicular]${BB}->.f;
 way[tourism=alpine_hut][name]${BB}->.h;(.a;.m;.l;.f;.h;);out geom;.r out body;node(w.l)[aerialway=station];out;
 (node[place~"^(town|village|hamlet)$"]${BB};node[tourism=alpine_hut]${BB};node[amenity=restaurant][name]${BB};node[natural=peak][name]${BB};);out;`;
 const SERVERS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
 const okData = d => d && Array.isArray(d.elements) && d.elements.some(e => e.tags && e.tags['piste:type']) && d.elements.some(e => e.type === 'way' && e.tags && e.tags.aerialway);
 
-async function download() {
-  if (loading) return;
-  loading = { p: 2, m: 'Demande des pistes et des remontées à OpenStreetMap…' }; render();
+const area = () => S.area && S.areas[S.area];
+const inBox = (p, b) => p.lat > b.s && p.lat < b.n && p.lon > b.w && p.lon < b.e;
+const areaOf = p => Object.values(S.areas).concat(Areas.list).find(a => inBox(p, a.box));
+const outMsg = (n, p) => { const a = areaOf(p); return `${n} est en dehors de « ${area() ? area().name : 'ce domaine'} »${a && a.id !== S.area ? `, dans « ${a.name} ». Changez de domaine dans l’onglet Carte.` : '.'}`; };
+const kid = (k, id = S.area) => k + ':' + id;
+
+/* télécharge un domaine ; l'ancien reste en place tant que le nouveau n'est pas complet */
+async function download(a) {
+  if (loading) return; const prev = area(), fresh = !prev || prev.id !== a.id;
+  loading = { p: 2, m: 'Demande des pistes et des remontées à OpenStreetMap…', name: a.name }; if (fresh) { net = null; draw(); } render();
   try {
-    let data = null, why = '';
+    let data = null, why = '', q = 'data=' + encodeURIComponent(query(a.box));
     for (const u of [...SERVERS, SERVERS[0]]) {
       const ac = new AbortController(), t = setTimeout(() => ac.abort(), 130000);
       try {
-        const r = await fetch(u, { method: 'POST', body: 'data=' + encodeURIComponent(QUERY), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ac.signal });
+        const r = await fetch(u, { method: 'POST', body: q, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ac.signal });
         if (!r.ok) throw new Error('réponse ' + r.status);
-        const d = await r.json(); if (!okData(d)) throw new Error('réponse incomplète'); data = d; break;
-      } catch (e) { why = e.name === 'AbortError' ? 'délai dépassé' : e.message; loading.m = 'Serveur occupé, nouvel essai…'; render(); await new Promise(r => setTimeout(r, 2500)); }
+        const d = await r.json(); if (!d || !Array.isArray(d.elements) || d.remark) throw new Error('réponse incomplète');
+        if (!okData(d)) { const e = new Error(''); e.none = true; throw e; } data = d; break;
+      } catch (e) { if (e.none) throw new Error(`Aucune remontée avec des pistes trouvée autour de « ${a.name} ». Essayez une zone plus grande ou une station voisine.`); why = e.name === 'AbortError' ? 'délai dépassé' : e.message; loading.m = 'Serveur occupé, nouvel essai…'; render(); await new Promise(r => setTimeout(r, 2500)); }
       finally { clearTimeout(t); }
     }
     if (!data) throw new Error('OpenStreetMap ne répond pas (' + why + '). Réessayez dans quelques minutes.');
-    const relief = await loadDem();
-    await install(data, relief || dem);
-    toast('Carte prête. Elle fonctionne maintenant sans réseau.');
-  } catch (e) { loading = null; toast(e.message); }
-  loading = null; render();
+    C.setArea(a.box, a.id); const relief = await loadDem();
+    await install(a, data, relief || (fresh ? null : dem));
+    toast(`« ${a.name} » est prêt et fonctionne sans réseau.`); loading = null;
+  } catch (e) { loading = null; const m = e.name === 'QuotaExceededError' ? 'Mémoire du téléphone pleine : supprimez un domaine.' : e.message; if (fresh && prev) await load(prev.id); else if (fresh) net = null; toast(m); }
+  render();
+}
+/* ouvre un domaine déjà téléchargé */
+async function load(id) {
+  const a = S.areas[id], [o, d, m] = [await get(kid('osm', id)), await get(kid('dem', id)), await get(kid('meta', id))];
+  if (!a || !o || !m) return false;
+  C.setArea(a.box, id); meta = m; if (S.area !== id) leaveArea(); S.area = id; save(); build(o, d); home(); return true;
+}
+function leaveArea() { S.stops = [{ t: 'me' }, null]; S.cur = null; S.follow = false; S.leg = 0; S.live = []; sel = null; back = null; track(false); }
+async function choose(a) {
+  $('#search').hidden = true; if (a.id === S.area && net) return;
+  if (S.areas[a.id] && await load(a.id)) { tab = 'route'; render(); toast('Domaine : ' + a.name); tick(); return; }
+  tab = 'data'; setH(1); await download(a); if (net) { tab = 'route'; render(); tick(); }
 }
 async function loadDem() {
   const cv = document.createElement('canvas'); cv.width = cv.height = 256; const cx = cv.getContext('2d', { willReadFrequently: true });
@@ -72,10 +91,11 @@ async function loadDem() {
   const q = list.slice(); await Promise.all([0, 1, 2, 3].map(async () => { while (q.length) await one(q.shift()); }));
   return bad ? null : out;
 }
-async function install(data, relief) {
+async function install(a, data, relief) {
   const m = { at: Date.now(), osm: data.osm3s && data.osm3s.timestamp_osm_base || '', relief: !!relief };
   build(data, relief);
-  await put('osm', data); if (relief) await put('dem', relief); await put('meta', m); meta = m;
+  await put(kid('osm', a.id), data); await put(kid('dem', a.id), relief || null); await put(kid('meta', a.id), m); meta = m;
+  S.areas[a.id] = { id: a.id, name: a.name, box: a.box }; if (S.area !== a.id) leaveArea(); S.area = a.id; save();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   home();
 }
@@ -108,11 +128,12 @@ function prepare() {
   paths = { groups: [...groups.values()], areas, L, labels }; draw();
 }
 function hill() {
+  const bas = net.lifts.map(l => net.el[l.bottom]).filter(z => z != null).sort((a, b) => a - b), z0 = Math.max(300, (bas[bas.length >> 3] || 1100) - 200), z1 = Math.min(700, Math.max(250, ((bas[bas.length >> 1] || 1600) - z0)));
   const w = C.DW, h = C.DH, c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'), im = x.createImageData(w, h), d = im.data;
   for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
     const o = j * w + i, z = dem[o], e = dem[j * w + Math.min(w - 1, i + 1)], v = dem[Math.max(0, j - 1) * w + i], ww = dem[j * w + Math.max(0, i - 1)], s = dem[Math.min(h - 1, j + 1) * w + i];
     const dx = (e - ww) / 53, dy = (s - v) / 53, sh = (.62 + .55 * dx + .55 * dy) / Math.sqrt(1 + dx * dx + dy * dy);
-    const l = Math.max(0, Math.min(1, .35 + sh * .95)), snow = Math.max(0, Math.min(1, (z - 900) / 700));
+    const l = Math.max(0, Math.min(1, .35 + sh * .95)), snow = Math.max(0, Math.min(1, (z - z0) / z1));
     const r = 226 + 29 * snow, gg = 233 + 21 * snow, b = 219 + 35 * snow, k = 1 - l;      // vallée claire → neige, ombres violettes
     d[o * 4] = r - 105 * k; d[o * 4 + 1] = gg - 108 * k; d[o * 4 + 2] = b - 62 * k; d[o * 4 + 3] = z < -500 ? 0 : 255;
   }
@@ -121,7 +142,7 @@ function hill() {
 const LX = { lift: '#14213d', walk: '#7a3d00', link: '#6b7280' };
 function frame() {
   requestAnimationFrame(frame); if (!dirty) return; dirty = false;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = '#eceaf1'; g.fillRect(0, 0, W, H); if (!net || !paths) return;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = '#eceaf1'; g.fillRect(0, 0, W, H); if (!net || !paths || loading && loading.name && !net) return;
   if (dem && !shade) shade = hill();
   const k = view.k, T = () => g.setTransform(dpr * k, 0, 0, dpr * k, dpr * (W / 2 - view.x * k), dpr * (H / 2 - view.y * k));
   T(); g.imageSmoothingQuality = 'high'; if (shade) g.drawImage(shade, 0, 0);
@@ -240,15 +261,15 @@ const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform 
 function render() {
   document.querySelectorAll('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   const pre = ask ? `<div class="warn"><b>Rejoindre le groupe « ${esc(ask.name)} » ?</b>${S.group ? `<br>Vous quitterez « ${esc(S.group.name)} ».` : ''}<div class="row"><button class="pri" data-a="accept">Rejoindre</button><button class="sec" data-a="refuse">Annuler</button></div></div>` : inv ? '<div class="warn"><b>Vous avez reçu une invitation de groupe.</b><p>Copiez-la, ouvrez l’app installée depuis son icône, puis Amis &gt; Coller.</p><button class="pri wide" data-a="cpInv">Copier l’invitation</button></div>' : '';
-  $('#body').innerHTML = pre + (!net && tab !== 'friends' ? first() : { route: vRoute, friends: vFriends, hours: vHours, data: vData }[tab]());
+  $('#body').innerHTML = pre + ((!net || !area()) && tab !== 'friends' ? first() : { route: vRoute, friends: vFriends, hours: vHours, data: vData }[tab]());
   $('#btnFit').hidden = !(S.cur && !S.cur.error); card(); guide(); draw();
 }
 const progress = () => { const p = $('#body progress'), m = $('#lm'); if (p) p.value = loading.p; if (m) m.textContent = loading.m; };
 const loadBox = () => `<p id="lm">${esc(loading.m)}</p><progress max="100" value="${loading.p}"></progress><p class="soft">Gardez l’app ouverte. Une à trois minutes selon le réseau.</p>`;
 function first() {
-  if (loading) return '<h2>Préparation de la carte</h2>' + loadBox();
-  if (iOS && !standalone()) return `<h2>Installez d’abord l’app</h2><ol><li>Dans Safari, touchez Partager, puis « Sur l’écran d’accueil ».</li><li>Fermez Safari et ouvrez l’app avec sa nouvelle icône.</li><li>Téléchargez la carte depuis l’app installée.</li></ol><p class="soft">Safari et l’app installée ont chacun leur mémoire : une carte téléchargée ici ne serait pas dans l’app.</p><button class="sec wide" data-a="dl">Télécharger quand même ici</button>`;
-  return `<h2>Téléchargez la carte du domaine</h2><p>Pistes, remontées et relief, côté France et côté Suisse. À faire une fois, en Wi-Fi si possible. Ensuite, tout fonctionne sans réseau.</p><button class="pri wide" data-a="dl">Télécharger la carte</button><p><button class="sec wide" data-a="imp">Importer un fichier de carte</button></p>`;
+  if (loading) return `<h2>${esc(loading.name || 'Préparation de la carte')}</h2>` + loadBox();
+  if (iOS && !standalone()) return `<h2>Installez d’abord l’app</h2><ol><li>Dans Safari, touchez Partager, puis « Sur l’écran d’accueil ».</li><li>Fermez Safari et ouvrez l’app avec sa nouvelle icône.</li><li>Téléchargez la carte depuis l’app installée.</li></ol><p class="soft">Safari et l’app installée ont chacun leur mémoire : une carte téléchargée ici ne serait pas dans l’app.</p><button class="sec wide" data-a="areas">Continuer quand même ici</button>`;
+  return `<h2>Choisissez votre domaine skiable</h2><p>France et Suisse. La carte se télécharge une fois, en Wi-Fi si possible. Ensuite, tout fonctionne sans réseau.</p><button class="pri wide" data-a="areas">Choisir un domaine</button><p><button class="sec wide" data-a="imp">Importer un fichier de carte</button></p>`;
 }
 function vRoute() {
   const n = S.stops.length;
@@ -256,7 +277,7 @@ function vRoute() {
     return `<div class="stop"><span class="ic" ${s ? '' : 'style="background:#9aa3b5"'}>${i === 0 ? 'D' : i === n - 1 ? 'A' : i}</span><button class="nm" data-a="pick" data-i="${i}">${esc(f.name)}<span${s && s.t === 'me' ? ' class="mesub"' : ''}>${esc(i === 0 && s && s.t !== 'me' ? 'Départ' : f.sub)}</span></button>
     <span class="ops">${end ? (s && i ? `<button data-a="clr" data-i="${i}" aria-label="Effacer">✕</button>` : '') : `<button data-a="mv" data-i="${i}" data-d="-1" aria-label="Monter" ${i === 1 ? 'disabled style="opacity:.25"' : ''}>↑</button><button data-a="mv" data-i="${i}" data-d="1" aria-label="Descendre" ${i === n - 2 ? 'disabled style="opacity:.25"' : ''}>↓</button><button data-a="rm" data-i="${i}" aria-label="Supprimer">✕</button>`}</span>
     ${end ? '' : `<select data-pause="${i}" aria-label="Pause à cette étape">${[0, 15, 30, 45, 60, 90].map(m => `<option value="${m}" ${(s.pause || 0) === m ? 'selected' : ''}>${m ? 'Pause de ' + m + ' min' : 'Sans pause'}</option>`).join('')}</select>`}</div>`; }).join('');
-  let h = `${rows}<div class="row"><button class="sec" data-a="add">+ Étape</button><button class="sec" data-a="loop">Boucle vers le départ</button></div>
+  let h = `<button class="dom" data-a="areas"><span>${esc(area().name)}</span><small>Changer</small></button>${rows}<div class="row"><button class="sec" data-a="add">+ Étape</button><button class="sec" data-a="loop">Boucle vers le départ</button></div>
   <div class="row"><label>Heure de départ<input type="time" id="fDep" value="${esc(S.depart)}"></label><label>Être arrivé avant<input type="time" id="fLim" value="${esc(S.limit)}"></label></div>
   <p class="soft">${S.depart ? '<button class="sec" data-a="nowDep">Partir maintenant</button>' : 'Sans heure de départ, le calcul part de maintenant (ou de 09:00 la nuit).'}</p>
   <button class="pri wide" data-a="calc">Calculer l’itinéraire</button>`;
@@ -275,9 +296,10 @@ function vResult() {
     <div class="row">${S.follow ? '<button class="sec" data-a="stop">Arrêter le guidage</button>' : '<button class="pri" data-a="go">Démarrer</button>'}<button class="sec" data-a="keep">Enregistrer</button></div>
     ${L.map((l, i) => legRow(l, i)).join('')}`;
   }
-  h += `<h2>Mes itinéraires</h2>` + (S.saved.length ? S.saved.map((x, i) => `<div class="li">${IC.pt}<div><b>${esc(x.name)}</b><small>${DUR(x.cur.end - x.cur.start)}, ${x.cur.legs.filter(l => l.kind === 'lift').length} remontées</small></div><span class="act"><button class="sec" data-a="open" data-i="${i}">Ouvrir</button><button data-a="del" data-i="${i}" aria-label="Supprimer">✕</button></span></div>`).join('') : '<p class="soft">Un itinéraire enregistré reste disponible sans réseau.</p>');
+  h += `<h2>Mes itinéraires</h2>` + (S.saved.some(mine) ? S.saved.map((x, i) => !mine(x) ? '' : `<div class="li">${IC.pt}<div><b>${esc(x.name)}</b><small>${DUR(x.cur.end - x.cur.start)}, ${x.cur.legs.filter(l => l.kind === 'lift').length} remontées</small></div><span class="act"><button class="sec" data-a="open" data-i="${i}">Ouvrir</button><button data-a="del" data-i="${i}" aria-label="Supprimer">✕</button></span></div>`).join('') : '<p class="soft">Un itinéraire enregistré reste disponible sans réseau.</p>');
   return h;
 }
+const mine = x => (x.area || 'pds') === S.area;
 const legName = l => l.kind === 'lift' ? `${l.type} ${l.name || 'sans nom'}` : l.kind === 'run' ? (l.name || (l.ref ? 'Piste ' + l.ref : l.label === 'liaison' ? 'Liaison' : `Piste ${l.label || ''} sans nom`)) : l.name;
 const legIc = l => l.kind === 'run' ? runIc(l.color, l.ref) : IC[l.kind] || IC.link;
 const legSub = l => l.kind === 'pause' ? DUR(l.t1 - l.t0) : l.kind === 'lift' ? `${l.down ? 'En descente, ' : ''}${DUR(l.t1 - l.t0)} avec l’attente${l.drop ? `, ${Math.abs(l.drop)} m` : ''}` : `${l.kind === 'run' && l.label && l.name ? 'Piste ' + l.label + ', ' : ''}${KM(l.len)}, ${DUR(l.t1 - l.t0)}${l.kind === 'run' && l.drop > 9 ? `, −${l.drop} m` : ''}`;
@@ -291,9 +313,9 @@ function personRow(f) {
   return `<div class="li">${runIc(old ? '#7d7482' : '#c2188f', f.name.trim().slice(0, 2))}<div><b>${esc(f.name)}</b><small>${f.live ? 'En direct, vu ' : 'Position reçue '}${ago(f.at)}${d != null ? ', à ' + KM(d) : ''}</small></div>${f.live ? '<span></span>' : `<button data-a="delF" data-k="${k}" aria-label="Supprimer">✕</button>`}</div>
   <div class="row" style="margin-top:6px"><button class="pri" data-a="join" data-k="${esc(k)}">Rejoindre</button><button class="sec" data-a="viaF" data-k="${esc(k)}">Étape</button><button class="sec" data-a="seeF" data-k="${esc(k)}">Voir</button></div>`;
 }
-let liveErr = '';
+let liveErr = '', liveOut = 0;
 const vPeople = () => people().map(personRow).join('') || '<p class="soft">Personne sur la carte pour l’instant.</p>';
-const vLiveState = () => liveErr ? `<div class="warn err">${esc(liveErr)}</div>` : sharing() ? '<div class="warn ok">Vous êtes visible par le groupe jusqu’à ce soir, tant que l’app reste ouverte à l’écran.</div>' : '<p class="soft">Le groupe ne vous voit pas.</p>';
+const vLiveState = () => (liveOut ? `<p class="soft">${liveOut} membre${liveOut > 1 ? 's' : ''} du groupe hors de ce domaine.</p>` : '') + (liveErr ? `<div class="warn err">${esc(liveErr)}</div>` : sharing() ? '<div class="warn ok">Vous êtes visible par le groupe jusqu’à ce soir, tant que l’app reste ouverte à l’écran.</div>' : '<p class="soft">Le groupe ne vous voit pas.</p>');
 function vGroup() {
   if (S.group) return `<h2>Groupe « ${esc(S.group.name)} »</h2><div id="lst">${vLiveState()}</div>
     <button class="${sharing() ? 'off' : 'pri'} wide" data-a="share">${sharing() ? 'Arrêter de partager ma position' : 'Partager ma position en direct'}</button>
@@ -331,17 +353,17 @@ function vHours() {
 }
 function vData() {
   const d = t => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
-  return `<h2>Carte sur ce téléphone</h2>${loading ? loadBox() : `<div class="sum"><div><b>${net.lifts.length}</b>remontées</div><div><b>${net.runs.filter(r => r.name || r.ref).length}</b>pistes nommées</div></div>
+  return `<h2>${esc(area().name)}</h2>${loading ? loadBox() : `<div class="sum"><div><b>${net.lifts.length}</b>remontées</div><div><b>${net.runs.filter(r => r.name || r.ref).length}</b>pistes nommées</div></div>
   <p>Téléchargée le ${d(meta.at)}. Disponible sans réseau.</p>${meta.relief ? '' : '<div class="warn err">Le relief n’a pas pu être téléchargé. Le sens de certaines pistes et les durées sont moins sûrs : actualisez la carte.</div>'}
-  <button class="sec wide" data-a="dl">Actualiser la carte</button><div class="row"><button class="sec" data-a="exp">Exporter le fichier</button><button class="sec" data-a="imp">Importer</button></div>`}
+  <button class="pri wide" data-a="areas">Changer de domaine</button><button class="sec wide" style="margin-top:10px" data-a="dl">Actualiser cette carte</button><div class="row"><button class="sec" data-a="exp">Exporter le fichier</button><button class="sec" data-a="imp">Importer</button></div>`}
   <h2>Avant de partir</h2><ol><li>Calculez puis enregistrez l’itinéraire.</li><li>Passez en mode avion et rouvrez l’app depuis son icône.</li><li>Vérifiez que la carte et l’itinéraire s’affichent. Le GPS fonctionne aussi en mode avion.</li></ol>
   <h2>À savoir</h2><p>L’ouverture réelle des pistes et des remontées n’est pas connue de l’app. La signalisation et les consignes des pisteurs priment toujours.</p>
-  <p class="soft">Pistes et remontées : © contributeurs <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, licence ODbL. Relief : <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles</a>, Mapzen et sources associées. App personnelle, sans lien avec les stations.</p>`;
+  <p class="soft">Pistes et remontées : © contributeurs <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, licence ODbL. Relief : <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles</a>, Mapzen et sources associées. Recherche de stations : Nominatim. App personnelle, sans lien avec les stations.</p>`;
 }
 
 /* ---------- Recherche ---------- */
 let pick = null;
-function openSearch(i, insert) { pick = { i, insert }; $('#search').hidden = false; $('#q').value = ''; results(); $('#q').focus(); }
+function openSearch(i, insert) { $('#toast').hidden = true; pick = { i, insert }; $('#search').hidden = false; $('#q').value = ''; $('#q').placeholder = 'Remontée, piste, village, restaurant'; results(); $('#q').focus(); }
 let hits = [];
 function results() {
   const q = C.norm($('#q').value), ws = q.split(' ').filter(Boolean); hits = [];
@@ -353,7 +375,30 @@ function results() {
   hits.sort((a, b) => a.pr - b.pr || a.name.localeCompare(b.name, 'fr')); hits = hits.slice(0, 80);
   $('#qRes').innerHTML = hits.map((h, i) => `<button class="li" data-a="hit" data-i="${i}">${h.ic}<span><b>${esc(h.name)}</b><small>${esc(h.sub)}</small></span><span></span></button>`).join('') || '<p class="soft">Rien trouvé. Vous pouvez aussi toucher l’endroit sur la carte.</p>';
 }
-$('#q').oninput = results; $('#qClose').onclick = () => { $('#search').hidden = true; };
+/* choix du domaine */
+let found = [], geoAt = 0;
+function openAreas() { pick = null; $('#toast').hidden = true; $('#search').hidden = false; $('#q').value = ''; $('#q').placeholder = 'Domaine ou station'; areaList(); $('#qRes').scrollTop = 0; }
+function areaList() {
+  const q = C.norm($('#q').value), ws = q.split(' ').filter(Boolean), ok = a => { const n = C.norm(`${a.name} ${a.sub || ''} ${a.region || ''}`); return ws.every(w => n.includes(w)); };
+  const own = Object.values(S.areas).filter(ok), rest = Areas.list.filter(a => !S.areas[a.id] && ok(a)); let h = '', reg = '';
+  if (own.length) h += '<h2>Sur ce téléphone</h2>' + own.map(a => `<div class="li">${IC.pt}<div><b>${esc(a.name)}</b><small>${a.id === S.area ? 'Domaine actuel' : 'Disponible sans réseau'}</small></div>${a.id === S.area ? '<span></span>' : `<span class="act"><button class="pri" data-a="area" data-id="${esc(a.id)}">Ouvrir</button><button data-a="rmArea" data-id="${esc(a.id)}" aria-label="Supprimer la carte et ses itinéraires">✕</button></span>`}</div>`).join('');
+  const geo = q.length > 1 ? `<button class="${rest.length || own.length ? 'sec' : 'pri'} wide" style="margin:14px 0" data-a="geo">Chercher la station « ${esc($('#q').value.trim())} »</button>` : '';
+  if (!rest.length) h += geo;
+  for (const a of rest) { if (a.region !== reg) h += `<h2>${esc(reg = a.region)}</h2>`; h += `<button class="li" data-a="area" data-id="${a.id}">${IC.pt}<span><b>${esc(a.name)}</b><small>${esc(a.sub)}</small></span><span></span></button>`; }
+  $('#qRes').innerHTML = h + (rest.length ? geo : '') + (q ? '' : '<p class="soft">Autre station : tapez son nom ci-dessus.</p>');
+}
+async function geocode() {              // une recherche par appui, jamais pendant la frappe
+  const q = $('#q').value.trim(); if (!q || Date.now() - geoAt < 1500) return; geoAt = Date.now();
+  $('#qRes').innerHTML = '<p>Recherche…</p>';
+  try {
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), 15000), r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&countrycodes=fr,ch&accept-language=fr&q=' + encodeURIComponent(q), { signal: ac.signal }); clearTimeout(t);
+    if (!r.ok) throw 0; const seen = new Set();
+    found = (await r.json()).map(x => ({ name: x.name || String(x.display_name).split(',')[0], sub: x.display_name, lat: +x.lat, lon: +x.lon })).filter(p => { const k = C.norm(p.name) + p.lat.toFixed(1) + p.lon.toFixed(1); return isFinite(p.lat) && isFinite(p.lon) && !seen.has(k) && seen.add(k); });
+    $('#qRes').innerHTML = found.map((p, i) => `<button class="li" data-a="place" data-i="${i}">${IC.pt}<span><b>${esc(p.name)}</b><small>${esc(p.sub)}</small></span><span></span></button>`).join('') + (found.length ? '<p class="soft">© contributeurs OpenStreetMap</p>' : '<p>Aucune station trouvée. Essayez le nom de la commune.</p>');
+  } catch (e) { $('#qRes').innerHTML = '<p>La recherche demande du réseau. Réessayez, ou choisissez dans la liste.</p>'; }
+}
+$('#q').oninput = () => pick ? results() : areaList(); $('#q').onkeydown = e => { if (e.key === 'Enter' && !pick) geocode(); };
+$('#qClose').onclick = () => { $('#search').hidden = true; };
 
 /* ---------- Itinéraire ---------- */
 const changed = () => { if (!S.follow) S.cur = null; save(); render(); };
@@ -372,7 +417,7 @@ async function calc(stops, t0) {
   const st = (stops || S.stops).filter(Boolean).map(freshStop); if (st.length < 2) { toast('Choisissez au moins une étape ou une arrivée.'); return false; }
   if (st.some(s => s.t === 'me') && !await needMe()) return false;
   const real = st.map(s => s.t === 'me' ? { t: 'pt', lon: me.lon, lat: me.lat, name: 'Ma position' } : Object.assign({}, s, { name: stopInfo(s).name }));
-  for (const s of real) if (s.t === 'pt' && !C.inArea({ lon: s.lon, lat: s.lat })) { S.cur = { error: true, msg: `${s.name} est en dehors des Portes du Soleil.` }; save(); render(); return false; }
+  for (const s of real) if (s.t === 'pt' && !C.inArea({ lon: s.lon, lat: s.lat })) { S.cur = { error: true, msg: outMsg(s.name, s) }; save(); render(); return false; }
   const o = opts(), t = t0 ?? startTime(); let r = C.plan(net, real, t, o);
   if (r.error) {
     const nm = real[r.at] ? real[r.at].name : 'cette étape', free = C.plan(net, real, Math.min(t, 9 * 3600), Object.assign({}, o, { rules: new Map(), close: 86400 }));
@@ -409,8 +454,8 @@ function track(on) { tracking = on; $('#btnMe').classList.toggle('on', on); }
 const awake = async () => { try { if ((S.follow || sharing()) && navigator.wakeLock && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch (e) { /* facultatif */ } };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { awake(); if (S.follow) guide(); if (sharing()) gps(true); tick(); } });
 function where(l) {                        // distance à l'étape et fraction parcourue
-  const p = [me.lon * 77000, me.lat * 111195], P = (l.approach || []).concat(l.pts); let best = 1e9, at = 0, acc = 0;
-  for (let i = 1; i < P.length; i++) { const a = [P[i - 1][0] * 77000, P[i - 1][1] * 111195], b = [P[i][0] * 77000, P[i][1] * 111195], L = Math.hypot(b[0] - a[0], b[1] - a[1]), [d, t] = segD(p, a, b); if (d < best) { best = d; at = acc + t * L; } acc += L; }
+  const p = [me.lon * C.MLON, me.lat * C.MLAT], P = (l.approach || []).concat(l.pts); let best = 1e9, at = 0, acc = 0;
+  for (let i = 1; i < P.length; i++) { const a = [P[i - 1][0] * C.MLON, P[i - 1][1] * C.MLAT], b = [P[i][0] * C.MLON, P[i][1] * C.MLAT], L = Math.hypot(b[0] - a[0], b[1] - a[1]), [d, t] = segD(p, a, b); if (d < best) { best = d; at = acc + t * L; } acc += L; }
   return { d: best, f: acc ? at / acc : 0, left: acc - at };
 }
 let pos = { f: 0, left: 0 };
@@ -456,7 +501,7 @@ function receive(txt, name) {
   const p = C.parsePosition(txt), info = Share.readPosText(txt) || {}; name = name || info.name;
   if (p.error === 'court') return 'Ce lien court ne contient pas la position. Ouvrez-le dans Plans ou Google Maps, copiez les coordonnées affichées, puis collez-les.';
   if (p.error) return 'Aucune position trouvée. Copiez le message reçu, un lien Plans ou Google Maps, ou des coordonnées comme 46.1923, 6.7741.';
-  if (!C.inArea(p)) return 'Cette position est en dehors des Portes du Soleil.';
+  if (!C.inArea(p)) return outMsg('Cette position', p);
   if (!name) { $('#man').open = true; $('#fPos').value = `${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`; $('#fName').focus(); toast('Position trouvée. Indiquez le prénom.'); return ''; }
   putFriend(name, p, info.at); render(); if (net) center(p.lon, p.lat, 4); toast(name + ' est sur la carte.'); return '';
 }
@@ -478,7 +523,7 @@ async function tick() {
       const p = { lon: me.lon, lat: me.lat }; await Share.send(g, S.mid, { n: S.name, la: +me.lat.toFixed(6), lo: +me.lon.toFixed(6), a: Math.round(me.acc) }); lastSent = p; sentAt = Date.now();
     }
     const l = await Share.list(g, S.mid); if (S.group !== g) return;
-    S.live = l.filter(f => Date.now() - f.at < 12 * 3600000 && C.inArea(f)); liveErr = ''; save();
+    const rec = l.filter(f => Date.now() - f.at < 12 * 3600000); S.live = rec.filter(f => C.inArea(f)); liveOut = rec.length - S.live.length; liveErr = ''; save();
   } catch (e) { liveErr = e.status === 401 || e.status === 403 ? 'La base refuse l’accès : vérifiez les règles Firebase.' : e.status === 404 ? 'Base introuvable : vérifiez son adresse.' : 'Pas de réseau pour le groupe. Dernières positions connues.'; }
   finally { busy = false; showLive(); }
 }
@@ -490,7 +535,11 @@ function enter(g) { S.group = g; S.mid = Share.rnd(12); S.live = []; S.share = '
 
 /* ---------- Actions ---------- */
 const A = {
-  dl: download, unsel() { sel = null; card(); draw(); },
+  dl() { download(area()); }, areas() { openAreas(); }, area(d) { choose(S.areas[d.id] || Areas.get(d.id)); },
+  async rmArea(d, b) { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Supprimer ?'; b.classList.add('off'); return; } const a = S.areas[d.id]; delete S.areas[d.id]; S.saved = S.saved.filter(x => (x.area || 'pds') !== d.id); save(); for (const k of ['osm', 'dem', 'meta']) await kv('readwrite', s => s.delete(kid(k, d.id))); areaList(); toast(`Carte « ${a.name} » supprimée.`); },
+  place(d) { const p = found[d.i]; $('#qRes').innerHTML = `<h2>${esc(p.name)}</h2><p>Quelle taille a le domaine ?</p>` + [[6, 'Petite station', '12 km de côté'], [10, 'Domaine moyen', '20 km de côté'], [16, 'Grand domaine relié', '32 km de côté, plus long à charger']].map(([r, n, t]) => `<button class="li" data-a="zone" data-i="${d.i}" data-r="${r}">${IC.pt}<span><b>${n}</b><small>${t}</small></span><span></span></button>`).join('') + '<p class="soft">En cas de doute, prenez « Domaine moyen ».</p>'; },
+  zone(d) { const p = found[d.i], r = +d.r, y = r / 111.195, x = y / Math.cos(p.lat * Math.PI / 180), f = v => +v.toFixed(4); choose({ id: `z${p.lat.toFixed(2)}_${p.lon.toFixed(2)}_${r}`, name: p.name, box: { s: f(p.lat - y), w: f(p.lon - x), n: f(p.lat + y), e: f(p.lon + x) } }); }, geo() { geocode(); },
+  unsel() { sel = null; card(); draw(); },
   from() { const s = sel.s; sel = null; tab = 'route'; setStop(0, s); }, via() { const s = sel.s; sel = null; tab = 'route'; via(s); }, to() { const s = sel.s; sel = null; tab = 'route'; setStop(S.stops.length - 1, s); },
   friendHere() { const s = sel.s; sel = null; tab = 'friends'; if (hPos !== 2) setH(2); render(); $('#man').open = true; $('#fPos').value = `${s.lat.toFixed(6)}, ${s.lon.toFixed(6)}`; $('#fName').focus(); },
   off(d) { const r = S.rules[d.k] || (S.rules[d.k] = {}); r.off = r.off === day() ? '' : day(); if (!S.follow) S.cur = null; save(); render(); if (S.follow) toast('Noté. Touchez « Recalculer » pour en tenir compte.'); },
@@ -500,7 +549,7 @@ const A = {
   nowDep() { S.depart = ''; changed(); }, async calc() { S.follow = false; if (await calc()) { if (hPos === 2) setH(1); fitRoute(); } const r = $('#res'); if (r && S.cur) r.scrollIntoView({ block: 'start' }); },
   hit(d) { const s = hits[d.i].s; $('#search').hidden = true; if (pick.insert) via(s); else setStop(pick.i, Object.assign({}, S.stops[pick.i] && S.stops[pick.i].pause ? { pause: S.stops[pick.i].pause } : {}, s)); const p = stopPos(s); if (p) center(p[0], p[1], 3); },
   leg(d) { const l = S.cur.legs[d.i]; if (l.pts.length) { setH(1); fit(l.pts); } },
-  keep() { const r = S.cur, n = r.stops, name = `${n[0].name} → ${n[n.length - 1].name}`; S.saved.unshift({ name, at: Date.now(), stops: r.stops, cur: r }); save(); render(); toast('Itinéraire enregistré, disponible sans réseau.'); },
+  keep() { const r = S.cur, n = r.stops, name = `${n[0].name} → ${n[n.length - 1].name}`; S.saved.unshift({ area: S.area, name, at: Date.now(), stops: r.stops, cur: r }); save(); render(); toast('Itinéraire enregistré, disponible sans réseau.'); },
   open(d) { const x = S.saved[d.i]; S.follow = false; S.cur = JSON.parse(JSON.stringify(x.cur)); S.stops = JSON.parse(JSON.stringify(x.stops)); S.leg = 0; save(); render(); $('#body').scrollTop = 0; setH(1); fitRoute(); },
   del(d) { const x = S.saved.splice(+d.i, 1)[0]; save(); render(); toast('« ' + x.name + ' » supprimé.'); },
   go() { S.follow = true; S.leg = 0; offBy = 0; back = null; backAt = 0; pos = { f: 0, left: 0 }; save(); gps(true); track(true); awake(); setH(0); render(); if (me) { advance(); center(me.lon, me.lat, 6); } else fitRoute(); },
@@ -518,10 +567,10 @@ const A = {
   async leave() { const g = S.group; let ok = true; S.share = ''; try { await idle(); await Share.remove(g, S.mid); } catch (e) { ok = false; } S.group = null; S.share = ''; S.live = []; liveErr = ''; save(); render(); toast(ok ? 'Vous avez quitté le groupe.' : 'Groupe quitté. Sans réseau, votre dernière position n’a pas pu être effacée.'); },
   async accept() { const g = ask; ask = null; S.share = ''; if (S.group) try { await idle(); await Share.remove(S.group, S.mid); } catch (e) { /* hors réseau */ } enter(g); toast('Vous êtes dans le groupe. Votre position n’est pas encore partagée.'); }, refuse() { ask = null; render(); },
   async cpInv() { try { await navigator.clipboard.writeText(PAGE + inv); toast('Invitation copiée. Ouvrez l’app, puis Amis > Coller.'); } catch (e) { toast('Copiez le message d’invitation reçu.'); } },
-  imp() { const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,application/json'; i.onchange = async () => { try { const d = JSON.parse(await i.files[0].text()); if (!okData(d)) throw 0; loading = { p: 40, m: 'Relief…' }; render(); const z = dem || await loadDem(); await install(d, z); toast('Carte importée.'); } catch (e) { toast('Ce fichier n’est pas une carte reconnue.'); } loading = null; render(); }; i.click(); },
-  async exp() { const b = new Blob([JSON.stringify(await get('osm'))], { type: 'application/json' }), f = new File([b], 'carte-portes-du-soleil.json', { type: b.type }); try { if (navigator.canShare && navigator.canShare({ files: [f] })) return await navigator.share({ files: [f] }); } catch (e) { return; } const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = f.name; a.click(); }
+  imp() { const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,application/json'; i.onchange = async () => { try { const d = JSON.parse(await i.files[0].text()); if (!okData(d)) throw 0; loading = { p: 40, m: 'Relief…' }; render(); const a = d.skolli && d.skolli.box && d.skolli.id ? { id: String(d.skolli.id), name: String(d.skolli.name), box: d.skolli.box } : area() || Areas.get('pds'), same = net && a.id === S.area; C.setArea(a.box, a.id); if (!same) net = null; const z = same && dem || await loadDem(); await install(a, d, z); toast('Carte importée.'); } catch (e) { toast('Ce fichier n’est pas une carte reconnue.'); if (!net && S.area) { loading = null; await load(S.area); } } loading = null; render(); }; i.click(); },
+  async exp() { const b = new Blob([JSON.stringify(Object.assign({}, await get(kid('osm')), { skolli: area() }))], { type: 'application/json' }), f = new File([b], `carte-${S.area}.json`, { type: b.type }); try { if (navigator.canShare && navigator.canShare({ files: [f] })) return await navigator.share({ files: [f] }); } catch (e) { return; } const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = f.name; a.click(); }
 };
-document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a](b.dataset); });
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a](b.dataset, b); });
 $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.tab; if (tab === 'friends' && S.name && me === null) navigator.permissions && navigator.permissions.query({ name: 'geolocation' }).then(p => p.state === 'granted' && gps(true)).catch(() => {}); if (hPos === 0) setH(1); sel = null; render(); $('#body').scrollTop = 0; };
 document.addEventListener('change', e => {
   const t = e.target, set = (k, v) => { S[k] = v; save(); };
@@ -533,7 +582,7 @@ document.addEventListener('change', e => {
 });
 const stale = () => { if (S.cur && !S.follow) { S.cur = null; save(); draw(); $('#btnFit').hidden = true; } };
 document.addEventListener('input', e => { if (e.target.id === 'hq') { hq = e.target.value; const h = document.createElement('div'); h.innerHTML = vHours(); $('#hl').innerHTML = h.querySelector('#hl').innerHTML; } });
-$('#btnMe').onclick = async () => { if (await needMe()) { track(true); center(me.lon, me.lat, 5); if (!C.inArea(me)) { track(false); toast('Vous êtes en dehors des Portes du Soleil.'); home(); } } };
+$('#btnMe').onclick = async () => { if (await needMe()) { track(true); center(me.lon, me.lat, 5); if (!C.inArea(me)) { track(false); toast(outMsg('Votre position', me)); home(); } } };
 $('#btnFit').onclick = () => { track(false); fitRoute(); };
 
 /* ---------- Démarrage ---------- */
@@ -543,7 +592,10 @@ let inv = '';
 { const g = Share.readInvite(location.hash); if (g) { if (standalone() || !iOS) { ask = g; tab = 'friends'; } else inv = location.hash; } if (location.hash) history.replaceState(null, '', location.pathname); }
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  try { const [o, d, m] = [await get('osm'), await get('dem'), await get('meta')]; if (o && m) { meta = m; build(o, d); } } catch (e) { toast('Le stockage du téléphone est inaccessible (navigation privée ?).'); }
+  try {
+    if (!S.area) { const o = await get('osm'), m = await get('meta'); if (o && m) { const a = Areas.get('pds'); await put('osm:pds', o); await put('dem:pds', await get('dem') || null); await put('meta:pds', m); S.areas.pds = { id: 'pds', name: a.name, box: a.box }; S.area = 'pds'; save(); for (const k of ['osm', 'dem', 'meta']) await kv('readwrite', s => s.delete(k)); } }
+    if (S.area) await load(S.area);
+  } catch (e) { toast('Le stockage du téléphone est inaccessible (navigation privée ?).'); }
   render(); if (net) { S.cur && !S.cur.error ? fitRoute() : home(); if (sharing()) { gps(true); awake(); } tick(); if (S.follow) { gps(true); track(true); setH(0); awake(); } else if (navigator.permissions) navigator.permissions.query({ name: 'geolocation' }).then(p => p.state === 'granted' && gps(true)).catch(() => {}); }
 })();
 })();
