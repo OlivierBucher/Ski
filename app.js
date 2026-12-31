@@ -1,7 +1,7 @@
 /* Skolli – interface. Tout est calculé et stocké sur le téléphone. */
 (() => {
 'use strict';
-const VERSION = 12;                       // à garder égal au numéro de sw.js
+const VERSION = 13;                       // à garder égal au numéro de sw.js
 const C = window.Core, Share = window.Share, Areas = window.Areas, Relief = window.Relief, $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const day = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
@@ -612,7 +612,7 @@ async function give(text) {            // vrai si le message est parti vers une 
 const myName = () => { const n = (S.name || '').trim(); if (!n) { toast('Indiquez d’abord votre prénom.'); const f = $('#myName'); if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); } } return n; };
 
 /* ---------- Secours ---------- */
-let sosT = null;
+let sosT = null, lastPat = '';
 const DMS = (v, a, b) => { const x = Math.abs(v), d = Math.floor(x), m = Math.floor((x - d) * 60), s = ((x - d) * 60 - m) * 60; return `${d}°${String(m).padStart(2, '0')}'${s.toFixed(1).padStart(4, '0')}" ${v < 0 ? b : a}`; };
 function nearest() {                    // piste et remontée nommées les plus proches
   let R = null, rd = 400, L = null, ld = 1500; if (!net || !me) return '';
@@ -626,15 +626,29 @@ function sosPos() {
   const z = net && net.eleAt ? net.eleAt(me.lon, me.lat) : null, old = Date.now() - me.at > 120000;
   return `<div class="coord"><b>${me.lat.toFixed(5)}, ${me.lon.toFixed(5)}</b><span>${DMS(me.lat, 'N', 'S')}  ${DMS(me.lon, 'E', 'O')}</span><span>Précision ${Math.round(me.acc)} m${z == null ? '' : `, altitude environ ${Math.round(z)} m`}</span>${old ? `<span class="olds">Position prise ${ago(me.at)}</span>` : ''}</div>${nearest() ? `<p><b>${esc(nearest())}</b></p>` : ''}`;
 }
+/* services des pistes du domaine, le plus proche de la position en premier */
+function patrols() {
+  const l = (Areas.rescue[S.area] || []).map(([names, tel]) => {
+    let best = null; if (me && net) for (const p of net.places) if (p.kind === 'place' && names.some(n => C.norm(n) === C.norm(p.name))) { const d = C.dist(me.lon, me.lat, p.lon, p.lat); if (!best || d < best.d) best = { d, name: p.name }; }
+    return { names, tel, best };
+  });
+  return me && C.inArea(me) ? l.sort((a, b) => (a.best ? a.best.d : 1e9) - (b.best ? b.best.d : 1e9)) : l;
+}
+function vPatrols() {
+  const l = patrols(), own = S.sos[S.area] || '', t = telOf(own), row = (name, tel, sub) => `<a class="pat" href="tel:${esc(telOf(tel))}"><span><b>${esc(name)}</b><small>${esc(tel)}${sub ? ', ' + esc(sub) : ''}</small></span><i>Appeler</i></a>`;
+  return l.map(p => row(p.names.join(', '), p.tel, p.best && C.inArea(me) ? `${p.best.name} à ${KM(p.best.d)}` : '')).join('') + (t && !l.some(p => telOf(p.tel) === t) ? row('Numéro ajouté par vous', own, '') : '');
+}
 function sos() {
-  const n = S.sos[S.area] || '', t = telOf(n);
-  $('#sosB').innerHTML = `<a class="call big" href="tel:112">Appeler le 112</a><p class="soft">Numéro d’urgence en France et en Suisse.</p><div id="sosP">${sosPos()}</div><button class="sec wide" data-a="sosSend">Envoyer ma position par message</button>
-  ${t ? `<a class="call" href="tel:${esc(t)}">Appeler les pistes : ${esc(n)}</a>` : ''}<label>Secours des pistes, ${esc(area() ? area().name : 'domaine')}<input id="sosN" type="tel" value="${esc(n)}" placeholder="Numéro au dos du forfait ou sur le plan"></label>
-  <h2>Autres numéros</h2><div class="nums"><a href="tel:15"><b>15</b> SAMU, France</a><a href="tel:144"><b>144</b> Ambulance, Suisse. À utiliser en Valais (Champéry, Morgins…)</a><a href="tel:1414"><b>1414</b> Rega, hélicoptère, Suisse sauf Valais</a><a href="sms:114"><b>114</b> Par SMS, France, si vous ne pouvez pas parler ou entendre</a></div>
-  <h2>En attendant les secours</h2><ol><li>Protégez : plantez des skis en croix en amont de la victime.</li><li>Alertez : lieu, nombre de blessés, état de la personne. Ne raccrochez pas en premier.</li><li>Couvrez la victime et ne la déplacez pas, sauf danger immédiat.</li></ol>
+  const swiss = /Valais|Oberland|Grisons/.test((Areas.get(S.area) || {}).region || ''), l = Areas.rescue[S.area], b = [['112', 'France'], ['144', 'Suisse']]; if (swiss) b.reverse();
+  $('#sosB').innerHTML = `<div class="two">${b.map(([n, p]) => `<a class="call big" href="tel:${n}">${n}<small>${p}</small></a>`).join('')}</div><p class="soft">En cas de doute, le 112 répond des deux côtés.</p><div id="sosP">${sosPos()}</div><button class="sec wide" data-a="sosSend">Envoyer ma position par message</button>
+  <h2>Service des pistes</h2><p class="soft">Chaque station a le sien, joignable pendant l’ouverture du domaine. En dehors, appelez le 112 ou le 144.</p><div id="sosL">${vPatrols()}</div>
+  ${l ? `<p class="soft">La station la plus proche n’est pas toujours celle de votre piste : au moindre doute, 112 ou 144. Numéros relevés le ${esc(Areas.rescue.date)}.</p>` : ''}
+  <label>${l ? 'Ajouter un autre numéro' : 'Numéro du service des pistes'}<input id="sosN" type="tel" value="${esc(S.sos[S.area] || '')}" placeholder="Au dos du forfait ou sur le plan"></label>
+  <h2>Les bons réflexes</h2><ol><li><b>Protégez.</b> Plantez des skis en croix en amont, sans bloquer un passage sans visibilité.</li><li><b>Situez.</b> Nom de la piste, secteur et numéro de la balise la plus proche.</li><li><b>Alertez.</b> Nombre de blessés et leur état. Ne raccrochez pas en premier.</li><li><b>Couvrez</b> la victime et ne la déplacez pas, sauf danger immédiat.</li></ol>
+  <h2>Autres numéros</h2><div class="nums"><a href="tel:15"><b>15</b> SAMU, France</a><a href="tel:18"><b>18</b> Pompiers, France</a><a href="tel:1414"><b>1414</b> Rega, hélicoptère, Suisse. En Valais (Champéry, Morgins…), c’est le 144</a><a href="sms:114"><b>114</b> Par SMS, France, si vous ne pouvez pas parler ou entendre</a></div>
   <p class="soft">Pas de réseau ? Essayez quand même le 112, qui peut passer par un autre opérateur. Sinon, envoyez quelqu’un à la remontée la plus proche. Cette page s’ouvre sans réseau, mais l’appel et le message en demandent.</p>`;
 }
-function openSos() { $('#sos').hidden = false; sos(); gps(true); clearInterval(sosT); sosT = setInterval(() => { const p = $('#sosP'); if (p) p.innerHTML = sosPos(); }, 3000); }
+function openSos() { $('#sos').hidden = false; sos(); gps(true); clearInterval(sosT); sosT = setInterval(() => { const p = $('#sosP'); if (p) p.innerHTML = sosPos(); const l = $('#sosL'); if (l && !ptr.size) { const h = vPatrols(); if (h !== lastPat) l.innerHTML = lastPat = h; } }, 3000); }
 
 /* ---------- Groupe en direct ---------- */
 let ask = null, askH = null, busy = false, again = false, lastSent = null, sentAt = 0;
@@ -742,7 +756,7 @@ document.addEventListener('change', e => {
   else if (t.dataset.pause) { S.stops[t.dataset.pause].pause = +t.value; changed(); }
 });
 const stale = () => { if (S.cur && !S.follow) { S.cur = null; save(); draw(); $('#btnFit').hidden = true; } };
-document.addEventListener('input', e => { if (e.target.id === 'idea') { S.idea = e.target.value; save(); } if (e.target.id === 'sosN') { S.sos[S.area] = e.target.value.trim(); save(); } if (e.target.id === 'hq') { hq = e.target.value; hoursList(); } });
+document.addEventListener('input', e => { if (e.target.id === 'idea') { S.idea = e.target.value; save(); } if (e.target.id === 'sosN') { S.sos[S.area] = e.target.value.trim(); save(); $('#sosL').innerHTML = lastPat = vPatrols(); } if (e.target.id === 'hq') { hq = e.target.value; hoursList(); } });
 $('#btnMe').onclick = async () => { if (await needMe()) { track(true); center(me.lon, me.lat, 5); if (!C.inArea(me)) { track(false); toast(outMsg('Votre position', me)); home(); } } };
 $('#btnSos').onclick = openSos;
 $('#btn3').onclick = () => set3(!on3); $('#btnN').onclick = () => { cam.yaw = 0; draw(); };

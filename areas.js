@@ -68,6 +68,17 @@ const L = {
 };
 const list = [];
 for (const [region, rows] of Object.entries(L)) for (const [id, name, sub, s, w, n, e] of rows) list.push({ id, name, sub, region, box: { s, w, n, e } });
-root.Areas = { list, get: id => list.find(a => a.id === id) };
+/* Services des pistes, publiés par les stations. [stations, numéro affiché]. Relire chaque hiver. */
+const rescue = {
+  date: '31 décembre 2026',
+  pds: [
+    [['Avoriaz', 'Montriond'], '+33 4 50 74 11 13'],
+    [['Morzine'], '+33 4 50 79 84 55'],
+    [['Les Gets'], '+33 4 50 79 72 22'],
+    [['Châtel', 'La Chapelle-d’Abondance'], '+33 4 50 73 35 99'],
+    [['Champéry', 'Les Crosets', 'Champoussin', 'Morgins'], '+41 24 479 10 55']
+  ]
+};
+root.Areas = { rescue, list, get: id => list.find(a => a.id === id) };
 if (typeof module !== 'undefined') module.exports = root.Areas;
 })(typeof window !== 'undefined' ? window : globalThis);
