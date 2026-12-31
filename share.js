@@ -42,6 +42,18 @@ function readPosText(txt) {            // prénom et heure d'un message envoyé 
   return { name: m[1].trim(), at: Math.min(+d, Date.now()) };
 }
 const RULES = JSON.stringify({ rules: { g: { $g: { '.read': '$g.length == 43', $m: { '.write': '$g.length == 43 && $m.length <= 24', '.validate': "newData.hasChildren(['c', 't'])", c: { '.validate': 'newData.isString() && newData.val().length < 600' }, t: { '.validate': 'newData.val() == now' }, $other: { '.validate': false } } } } } }, null, 1);
-root.Share = { cleanUrl, rnd, send, remove, list, invite, readInvite, posText, readPosText, RULES, seal, open };
+/* horaires : #h=domaine~défaut~heure.id.id~heure.id… (identifiants OSM en base 36) */
+const T4 = /^([01]\d|2[0-3])[0-5]\d$/;
+function hoursText(area, name, def, closes, page) {
+  const by = new Map(); for (const [id, t] of closes) { const k = t.replace(':', ''); if (T4.test(k)) { if (!by.has(k)) by.set(k, []); by.get(k).push(Number(id).toString(36)); } }
+  return `Horaires de fermeture Skolli, ${name}\nCopiez tout ce message, puis dans l’app Skolli : Amis > Coller.\n${page}#h=${[area, def.replace(':', ''), ...[...by].sort().map(([k, ids]) => k + '.' + ids.join('.'))].join('~')}`;
+}
+function readHours(txt) {
+  const m = /#h=([A-Za-z0-9_.~-]{4,40000})/.exec(txt || ''); if (!m) return null; const [area, def, ...g] = m[1].split('~'), f = t => t.slice(0, 2) + ':' + t.slice(2);
+  if (!/^[A-Za-z0-9_.-]{1,40}$/.test(area) || !T4.test(def)) return null; const closes = [];
+  for (const q of g) { const [t, ...ids] = q.split('.'); if (!T4.test(t)) return null; for (const i of ids) { const n = /^[0-9a-z]{1,10}$/.test(i) ? parseInt(i, 36) : 0; if (n > 0) closes.push([n, f(t)]); } }
+  return { area, def: f(def), closes };
+}
+root.Share = { hoursText, readHours, cleanUrl, rnd, send, remove, list, invite, readInvite, posText, readPosText, RULES, seal, open };
 if (typeof module !== 'undefined') module.exports = root.Share;
 })(typeof window !== 'undefined' ? window : globalThis);
