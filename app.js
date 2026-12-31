@@ -264,6 +264,11 @@ function tap(sx, sy) {
 const liftName = l => `${l.type} ${l.name || 'sans nom'}`;
 const runName = r => r.conn && !r.name ? 'Liaison' : r.name ? `${r.name}${r.ref && r.ref !== r.name ? ' (' + r.ref + ')' : ''}` : r.ref ? 'Piste ' + r.ref : 'Piste sans nom';
 const meSub = () => 'Ma position, ' + stopInfo({ t: 'me' }).sub;
+/* départ = ma position : la ligne lance elle-même la localisation */
+let locating = false;
+const meCell = () => me ? `<button class="nm" data-a="pick" data-i="0">Position de départ<span>${esc(meSub())}</span></button>`
+  : `<button class="nm" data-a="pick" data-i="0">Position de départ</button><button class="locb" data-a="locate" ${locating ? 'disabled' : ''}>${locating ? 'Localisation en cours…' : gpsErr ? 'Position introuvable. Touchez pour réessayer' : 'Touchez ici pour me localiser'}</button>`;
+const showMe = () => { const c = $('#c0'); if (c) c.innerHTML = meCell(); };
 function stopInfo(s) {
   if (!s) return { name: 'Destination', sub: 'Touchez pour chercher, ou touchez la carte' };
   if (s.t === 'me') return { name: 'Ma position', sub: me ? 'GPS à ' + Math.round(me.acc) + ' m près' : 'GPS en attente' };
@@ -325,8 +330,8 @@ function first() {
 }
 function vRoute() {
   const n = S.stops.length;
-  const rows = S.stops.map((s, i) => { const f = i === 0 && s && s.t === 'me' ? { name: 'Position de départ', sub: meSub() } : stopInfo(s), end = i === 0 || i === n - 1;
-    return `<div class="stop"><span class="ic" ${s ? '' : 'style="background:#9aa3b5"'}>${i === 0 ? 'D' : i === n - 1 ? 'A' : i}</span><button class="nm" data-a="pick" data-i="${i}">${esc(f.name)}<span${s && s.t === 'me' ? ' class="mesub"' : ''}>${esc(i === 0 && s && s.t !== 'me' ? 'Position de départ' : i === n - 1 && s ? 'Destination' : f.sub)}</span></button>
+  const rows = S.stops.map((s, i) => { const f = stopInfo(s), end = i === 0 || i === n - 1;
+    return `<div class="stop"><span class="ic" ${s ? '' : 'style="background:#9aa3b5"'}>${i === 0 ? 'D' : i === n - 1 ? 'A' : i}</span>${i === 0 && s && s.t === 'me' ? `<div id="c0">${meCell()}</div>` : `<button class="nm" data-a="pick" data-i="${i}">${esc(f.name)}<span>${esc(i === 0 && s && s.t !== 'me' ? 'Position de départ' : i === n - 1 && s ? 'Destination' : f.sub)}</span></button>`}
     <span class="ops">${end ? (s && i ? `<button data-a="clr" data-i="${i}" aria-label="Effacer">✕</button>` : '') : `<button data-a="mv" data-i="${i}" data-d="-1" aria-label="Monter" ${i === 1 ? 'disabled style="opacity:.25"' : ''}>↑</button><button data-a="mv" data-i="${i}" data-d="1" aria-label="Descendre" ${i === n - 2 ? 'disabled style="opacity:.25"' : ''}>↓</button><button data-a="rm" data-i="${i}" aria-label="Supprimer">✕</button>`}</span>
     ${end ? '' : `<select data-pause="${i}" aria-label="Pause à cette étape">${[0, 15, 30, 45, 60, 90].map(m => `<option value="${m}" ${(s.pause || 0) === m ? 'selected' : ''}>${m ? 'Pause de ' + m + ' min' : 'Sans pause'}</option>`).join('')}</select>`}</div>`; }).join('');
   let h = `<button class="dom" data-a="areas"><span>${esc(area().name)}</span><small>Changer</small></button>${rows}<div class="row"><button class="sec" data-a="add">+ Étape</button><button class="sec" data-a="loop">Boucle vers le départ</button></div>
@@ -498,7 +503,7 @@ async function calc(stops, t0) {
 /* ---------- GPS et guidage ---------- */
 let watch = null, gpsErr = '', lock = null;
 const GPSNO = 'Accès au GPS refusé. Autorisez-le dans Réglages, Confidentialité et sécurité, Service de localisation.';
-const setMe = p => { me = { lon: p.coords.longitude, lat: p.coords.latitude, acc: p.coords.accuracy, at: Date.now() }; gpsErr = ''; document.querySelectorAll('.mesub').forEach(x => x.textContent = meSub()); draw(); };
+const setMe = p => { me = { lon: p.coords.longitude, lat: p.coords.latitude, acc: p.coords.accuracy, at: Date.now() }; gpsErr = ''; showMe(); draw(); };
 function gps(on) {
   if (!navigator.geolocation) { gpsErr = 'Ce navigateur ne donne pas accès au GPS.'; return; }
   if (!on) { if (watch != null) navigator.geolocation.clearWatch(watch); watch = null; return; }
@@ -595,6 +600,7 @@ function enter(g) { S.group = g; S.mid = Share.rnd(12); S.live = []; S.share = '
 
 /* ---------- Actions ---------- */
 const A = {
+  async locate() { locating = true; gpsErr = ''; showMe(); const ok = await needMe(); locating = false; if (!ok) gpsErr = gpsErr || 'introuvable'; showMe(); if (ok) { if (C.inArea(me)) center(me.lon, me.lat, 4); else toast(outMsg('Votre position', me)); } },
   dl() { download(area()); }, iso() { S.iso = S.iso === false; save(); render(); }, areas() { openAreas(); }, area(d) { choose(S.areas[d.id] || Areas.get(d.id)); },
   async rmArea(d, b) { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Supprimer ?'; b.classList.add('off'); return; } const a = S.areas[d.id]; delete S.areas[d.id]; S.saved = S.saved.filter(x => (x.area || 'pds') !== d.id); save(); for (const k of ['osm', 'dem', 'meta']) await kv('readwrite', s => s.delete(kid(k, d.id))); areaList(); toast(`Carte « ${a.name} » supprimée.`); },
   place(d) { const p = found[d.i]; $('#qRes').innerHTML = `<h2>${esc(p.name)}</h2><p>Quelle taille a le domaine ?</p>` + [[6, 'Petite station', '12 km de côté'], [10, 'Domaine moyen', '20 km de côté'], [16, 'Grand domaine relié', '32 km de côté, plus long à charger']].map(([r, n, t]) => `<button class="li" data-a="zone" data-i="${d.i}" data-r="${r}">${IC.pt}<span><b>${n}</b><small>${t}</small></span><span></span></button>`).join('') + '<p class="soft">En cas de doute, prenez « Domaine moyen ».</p>'; },
