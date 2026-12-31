@@ -21,6 +21,7 @@
   <div id="banner" hidden></div>
   <div id="guide" hidden></div>
 </div>
+<button id="btnSos" aria-label="Secours">SOS</button>
 <div id="fabs">
   <button id="btnN" aria-label="Remettre le nord en haut" hidden><svg viewBox="0 0 24 24"><path d="M12 3 7 14h10z" fill="#d8232a" stroke="none"/><path d="M12 21 7 14h10z" fill="#9aa3b5" stroke="none"/></svg></button>
   <button id="btn3" aria-label="Changer entre carte et vue 3D">3D</button>
@@ -42,6 +43,7 @@
   <div class="bar"><input id="q" type="search" placeholder="Remontée, piste, village, restaurant" autocomplete="off" autocorrect="off" enterkeyhint="search"><button id="qClose">Fermer</button></div>
   <div id="qRes"></div>
 </div>
+<div id="sos" role="dialog" aria-label="Secours" hidden><div class="bar"><h2>Secours</h2><button data-a="sosX">Fermer</button></div><div id="sosB"></div></div>
 <div id="toast" role="status" hidden></div>
 <script src="core.js"></script>
 <script src="share.js"></script>

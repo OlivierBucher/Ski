@@ -23,10 +23,17 @@ async function call(url, init) {
 const path = async (g, m) => `${g.url}/g/${(await keyOf(g.secret)).id}${m ? '/' + m : ''}.json`;
 const send = async (g, mid, o) => call(await path(g, mid), { method: 'PUT', body: JSON.stringify({ c: await seal(g.secret, o), t: { '.sv': 'timestamp' } }) });
 const remove = async (g, mid) => call(await path(g, mid), { method: 'DELETE' });
+/* messages rapides : seul le numéro circule. Ne pas changer l'ordre, ajouter à la fin. */
+const MSG = ['J’arrive', 'Attendez-moi', 'Je vous attends ici', 'Encore une descente', 'Je fais une pause', 'Je mange', 'Je rentre', 'OK'];
+/* fermetures : 'lift:123' ↔ 'l3f' */
+const key = k => { const [t, id] = k.split(':'); return (t === 'lift' ? 'l' : 'r') + Number(id).toString(36); };
+const unkey = s => { const m = /^([lr])([0-9a-z]{1,10})$/.exec(String(s)); return m ? (m[1] === 'l' ? 'lift:' : 'run:') + parseInt(m[2], 36) : null; };
 async function list(g, mid) {
   const d = await call(await path(g)) || {}, out = [];
   for (const [m, v] of Object.entries(d)) { if (m === mid || !v || typeof v.c !== 'string' || !(v.t > 0)) continue;
-    try { const o = await open(g.secret, v.c); if (Math.abs(o.la) <= 90 && Math.abs(o.lo) <= 180) out.push({ id: m, name: String(o.n || '?').slice(0, 30), lat: +o.la, lon: +o.lo, acc: +o.a || 0, at: Math.min(v.t, Date.now()) }); } catch (e) { /* entrée illisible : ignorée */ } }
+    try { const o = await open(g.secret, v.c); const loc = Math.abs(o.la) <= 90 && Math.abs(o.lo) <= 180, f = (Array.isArray(o.f) ? o.f : []).slice(0, 20).map(unkey).filter(Boolean);
+      const q = Array.isArray(o.q) && MSG[o.q[0]] && o.q[1] > 0 ? { s: MSG[o.q[0]], at: Math.min(o.q[1] * 1000, Date.now()) } : null;
+      if (loc || f.length || q) out.push({ id: m, name: String(o.n || 'Un ami').slice(0, 30), loc, lat: +o.la, lon: +o.lo, acc: +o.a || 0, closed: f, q, at: Math.min(v.t, Date.now()) - Math.max(0, +o.d || 0) * 1000 }); } catch (e) { /* entrée illisible : ignorée */ } }
   return out;
 }
 const invite = (g, page) => `Groupe Skolli « ${g.name} »\nCopiez tout ce message, puis dans l’app Skolli : Amis > Coller.\n${page}#g=${b64(enc.encode(JSON.stringify([g.url.slice(8), g.secret, g.name])))}`;
@@ -36,7 +43,9 @@ function readInvite(txt) {
 }
 const HMs = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 const posText = (name, p) => `Position de ${name} à ${HMs(new Date(p.at))} : https://maps.google.com/?q=${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
+const meetText = (name, hm, p) => `Rendez-vous : ${name} vers ${hm}. Copiez ce message, puis dans Skolli : Amis > Coller. https://maps.google.com/?q=${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
 function readPosText(txt) {            // prénom et heure d'un message envoyé par l'app
+  const v = /Rendez-vous : (.{1,60}?) vers (\d\d:\d\d)\./.exec(txt || ''); if (v) return { name: `RDV ${v[2]}, ${v[1].trim()}`.slice(0, 60), at: Date.now(), rdv: true };
   const m = /Position de (.{1,30}?) à (\d\d):(\d\d) :/.exec(txt || ''); if (!m) return null;
   const d = new Date(); d.setHours(+m[2], +m[3], 0, 0); if (d > Date.now() + 120000) d.setDate(d.getDate() - 1);
   return { name: m[1].trim(), at: Math.min(+d, Date.now()) };
@@ -54,6 +63,6 @@ function readHours(txt) {
   for (const q of g) { const [t, ...ids] = q.split('.'); if (!T4.test(t)) return null; for (const i of ids) { const n = /^[0-9a-z]{1,10}$/.test(i) ? parseInt(i, 36) : 0; if (n > 0) closes.push([n, f(t)]); } }
   return { area, def: f(def), closes };
 }
-root.Share = { hoursText, readHours, cleanUrl, rnd, send, remove, list, invite, readInvite, posText, readPosText, RULES, seal, open };
+root.Share = { MSG, key, meetText, hoursText, readHours, cleanUrl, rnd, send, remove, list, invite, readInvite, posText, readPosText, RULES, seal, open };
 if (typeof module !== 'undefined') module.exports = root.Share;
 })(typeof window !== 'undefined' ? window : globalThis);

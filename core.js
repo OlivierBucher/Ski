@@ -245,8 +245,12 @@ class Heap {
 }
 const SKI = { calme: 13, normal: 20, rapide: 30 };   // km/h, pauses comprises
 /* o : {wait s, ski, close s (heure par défaut), rules Map 'lift:id'|'run:id' → {off,close}, pure} */
+const LEVEL = { novice: 0, easy: 1, intermediate: 2, advanced: 3, expert: 3, extreme: 3, freeride: 3 };
+const DRAG = { drag_lift: 1, 't-bar': 1, 'j-bar': 1, platter: 1, rope_tow: 1 };
+/* o.max : niveau maximal 0 à 3 ; o.noDrag : sans téléski. Une étape choisie à la main passe toujours. */
 function edgeCost(e, t, o) {
   if (e.k === 'lift') {
+    if (o.noDrag && DRAG[e.ref.kind]) return null;
     const r = o.rules.get('lift:' + e.ref.id) || {};
     if (r.off || t + o.wait > (r.close || o.close)) return null;
     const d = o.wait + e.dur; return [d, d + (o.pure ? 0 : 30)];
@@ -255,9 +259,10 @@ function edgeCost(e, t, o) {
     const P = e.ref, r = o.rules.get('run:' + P.run.id) || {};
     if (r.off || t > (r.close || 1e9)) return null;
     if ((P.raw || P.diff === 'freeride') && !(o.only && o.only.has(P))) return null;   // itinéraires non damés : jamais proposés d'office
+    const max = o.max == null ? 3 : o.max, forced = o.only && o.only.has(P); if (!forced && P.diff && LEVEL[P.diff] > max) return null;
     const v = SKI[o.ski] / 3.6, g = e.dz == null ? .12 : e.dz / Math.max(e.len, 1);
     const d = e.len / (g < -.01 ? 1 : g < .03 ? Math.min(v, 2.8) : v);
-    return [d, o.pure ? d : d * (P.label === 'noire' ? 1.8 : P.area ? 1.4 : 1)];
+    return [d, o.pure ? d : d * (P.label === 'noire' ? 1.8 : P.area ? 1.4 : 1) * (!P.diff && !P.conn && max < 3 ? 1.6 : 1)];
   }
   const d = e.len / (e.k === 'walk' ? .95 : e.dz > 3 ? 2 : 1.1);
   return [d, o.pure ? d : d * 1.6];
@@ -306,7 +311,7 @@ function plan(net, stops, t0, o) {
   const fail = (s, i) => ({ error: true, at: i, stop: s, legs: [] });
   const add = (path, stage) => { for (const e of path) legs.push({ e, stage }); };
   const timed = [];
-  const run = (path, stage) => { for (const e of path) { const r = edgeCost(e, t, Object.assign({}, o, { only: e.k === 'piste' ? new Set([e.ref]) : null, rules: new Map(), close: 1e9 })); timed.push({ e, t0: t, t1: t + r[0], stage }); t += r[0]; } };
+  const run = (path, stage) => { for (const e of path) { const r = edgeCost(e, t, Object.assign({}, o, { only: e.k === 'piste' ? new Set([e.ref]) : null, rules: new Map(), close: 1e9, noDrag: false })); timed.push({ e, t0: t, t1: t + r[0], stage }); t += r[0]; } };
   for (let i = 0; i < stops.length; i++) {
     const s = stops[i];
     let dst, approach = null, after = null;
@@ -375,6 +380,23 @@ function lastDeparture(net, from, to, t0, limit, o) {
   return { t: lo, lifts: r0.path.filter(e => e.k === 'lift').length };
 }
 
+/* Rendez-vous : lieux classés selon l'heure à laquelle le dernier arrive.
+   people : [{lon,lat}] ; cands : [{lon,lat,name,kind,node?}] */
+function meet(net, people, cands, t, o) {
+  const times = [], stuck = [];
+  people.forEach((p, i) => { const s = snap(net, p.lon, p.lat, true); if (!s) { stuck.push(i); times.push(null); return; } const r = search(net, s.m, null, t, o); times.push(r); });
+  if (stuck.length) return { stuck, places: [] };
+  const out = [];
+  for (const c of cands) {
+    const nodes = c.node != null ? [{ n: c.node, d: 0 }] : net.near(c.lon, c.lat, 250).slice(0, 8).concat(net.stations.map(n => ({ n, d: dist(c.lon, c.lat, net.lon[n], net.lat[n]) })).filter(x => x.d < 250));
+    const at = times.map(r => Math.min(Infinity, ...nodes.map(x => r.cost[x.n] < Infinity ? r.time[x.n] + x.d / .9 : Infinity)));
+    if (at.every(v => v < Infinity)) { const last = Math.max(...at); out.push(Object.assign({}, c, { at, last, score: last + at.reduce((a, b) => a + b, 0) / at.length * .1 })); }
+  }
+  out.sort((a, b) => a.score - b.score); const places = [];
+  for (const [kind, n] of [['resto', 2], ['autre', 3]]) { const got = []; for (const c of out) { if ((c.kind === 'resto') !== (kind === 'resto') || got.length === n || got.some(g => dist(g.lon, g.lat, c.lon, c.lat) < 300)) continue; got.push(c); } places.push(...got); }
+  return { stuck, places: places.sort((a, b) => a.score - b.score) };
+}
+
 /* ---------- Lecture d'une position collée ---------- */
 function parsePosition(txt) {
   let s = String(txt || '').trim(); if (!s) return { error: 'vide' };
@@ -397,6 +419,6 @@ function parsePosition(txt) {
 }
 const inArea = p => p.lat > BBOX.s && p.lat < BBOX.n && p.lon > BBOX.w && p.lon < BBOX.e;
 
-root.Core = Object.assign(dims(), { Z, setArea, toWorld, toLonLat, dist, eleFrom, buildNetwork, plan, search, snap, lastDeparture, parsePosition, inArea, norm, DIFF });
+root.Core = Object.assign(dims(), { Z, setArea, toWorld, toLonLat, dist, eleFrom, buildNetwork, meet, LEVEL, DRAG, plan, search, snap, lastDeparture, parsePosition, inArea, norm, DIFF });
 if (typeof module !== 'undefined') module.exports = root.Core;
 })(typeof window !== 'undefined' ? window : globalThis);

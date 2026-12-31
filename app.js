@@ -1,6 +1,7 @@
 /* Skolli – interface. Tout est calculé et stocké sur le téléphone. */
 (() => {
 'use strict';
+const VERSION = 12;                       // à garder égal au numéro de sw.js
 const C = window.Core, Share = window.Share, Areas = window.Areas, Relief = window.Relief, $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const day = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
@@ -11,7 +12,7 @@ const DUR = t => { const m = Math.max(1, Math.round(t / 60)); return m < 60 ? m 
 const KM = m => m < 950 ? Math.round(m / 10) * 10 + ' m' : (m / 1000).toFixed(1).replace('.', ',') + ' km';
 
 /* ---------- État et stockage ---------- */
-const S = Object.assign({ stops: [{ t: 'me' }, null], depart: '', limit: '16:30', close: '16:00', wait: 4, ski: 'normal', rules: {}, friends: [], saved: [], cur: null, follow: false, leg: 0, name: '', db: '', group: null, mid: '', share: '', live: [], area: '', areas: {}, closes: {} },
+const S = Object.assign({ stops: [{ t: 'me' }, null], depart: '', limit: '16:30', close: '16:00', wait: 4, ski: 'normal', rules: {}, friends: [], saved: [], cur: null, follow: false, leg: 0, name: '', db: '', group: null, mid: '', share: '', live: [], area: '', areas: {}, closes: {}, lvl: 3, noDrag: false, gc: null, sc: '', sos: {}, idea: '', msg: null, seen: {}, mute: [] },
   (() => { try { return JSON.parse(localStorage.getItem('pds') || '{}'); } catch (e) { return {}; } })());
 const save = () => { try { localStorage.setItem('pds', JSON.stringify(S)); } catch (e) { toast('Mémoire du téléphone pleine : supprimez un itinéraire enregistré.'); } };
 const idb = new Promise((ok, ko) => { const r = indexedDB.open('pds', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
@@ -21,9 +22,13 @@ const get = k => kv('readonly', s => s.get(k)), put = (k, v) => kv('readwrite', 
 let net = null, dem = null, meta = null, shade = null, me = null, tab = 'route', sel = null, heading = null, loading = null, offBy = 0, back = null, backAt = 0;
 let toastT; const toast = m => { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 4200); };
 
-const rules = () => { const m = new Map(), d = day(); for (const [k, r] of Object.entries(S.rules)) m.set(k, { off: r.off === d, close: sec(r.close) }); return m; };
+/* fermée : signalée ici, ou par le groupe sauf si on l'a rouverte soi-même */
+const byGroup = k => S.gc && S.gc.day === day() ? S.gc.m[k] : '';
+const isOff = k => { const r = S.rules[k] || {}, d = day(); return r.off === d || !!byGroup(k) && r.on !== d; };
+const rules = () => { const m = new Map(); for (const k of new Set([...Object.keys(S.rules), ...Object.keys(S.gc && S.gc.day === day() ? S.gc.m : {})])) m.set(k, { off: isOff(k), close: sec((S.rules[k] || {}).close) }); return m; };
+const NIV = ['verte', 'bleue', 'rouge', 'noire'];
 const defClose = () => S.closes[S.area] || S.close || '16:00';   // heure commune, par domaine
-const opts = () => ({ wait: S.wait * 60, ski: S.ski, close: sec(defClose()) || 57600, rules: rules() });
+const opts = () => ({ max: S.lvl, noDrag: S.noDrag, wait: S.wait * 60, ski: S.ski, close: sec(defClose()) || 57600, rules: rules() });
 const startTime = () => sec(S.depart) ?? (nowS() > 7.5 * 3600 && nowS() < 17 * 3600 ? nowS() : 9 * 3600);
 
 /* ---------- Données ---------- */
@@ -215,6 +220,7 @@ function frame() {
   const dot = (lo, la, c, s, ink) => { const [x, y] = scrLL([lo, la]); g.beginPath(); g.arc(x, y, 14, 0, 7); g.fillStyle = c; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3; g.stroke(); g.font = '700 14px -apple-system,system-ui,sans-serif'; g.fillStyle = ink || '#fff'; g.fillText(s, x, y + .5); };
   S.stops.forEach((s, i) => { const p = stopPos(s); if (p && s.t !== 'me') dot(p[0], p[1], '#14213d', i === 0 ? 'D' : i === S.stops.length - 1 ? 'A' : String(i)); });
   for (const f of people()) dot(f.lon, f.lat, Date.now() - f.at > 900000 ? '#7d7482' : '#c2188f', (f.name || '?').trim().slice(0, 2));
+  for (const f of S.live) { const q = msgOf(f); if (!q) continue; const [x, y] = scrLL([f.lon, f.lat]); if (x < -80 || x > W + 80 || y < 0 || y > H + 40) continue; g.font = '700 14px -apple-system,system-ui,sans-serif'; const tw = g.measureText(q.s).width / 2 + 10; g.fillStyle = '#c2188f'; g.strokeStyle = '#fff'; g.lineWidth = 2.5; g.beginPath(); if (g.roundRect) g.roundRect(x - tw, y - 47, tw * 2, 27, 13); else g.rect(x - tw, y - 47, tw * 2, 27); g.fill(); g.stroke(); g.fillStyle = '#fff'; g.fillText(q.s, x, y - 33); }
   if (sel && !sel.nodes) dot(sel.lon, sel.lat, '#ff4fa3', '');
   if (me) { const [x, y] = scrLL([me.lon, me.lat]); g.beginPath(); g.arc(x, y, Math.max(12, Math.min(200, me.acc / C.M_PER_WORLD * (on3 ? 0 : k))), 0, 7); g.fillStyle = '#1766c926'; g.fill(); g.beginPath(); g.arc(x, y, 9, 0, 7); g.fillStyle = '#0a7bff'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3.5; g.stroke(); }
 }
@@ -301,7 +307,7 @@ function card() {
   if (s.t === 'lift') { const l = net.byLift.get(s.id), z = net.el[l.top], a = net.el[l.bottom]; ic = IC.lift; sub = `${DUR(l.dur)}, ${KM(l.len)}${z != null ? `, ${Math.round(a)} à ${Math.round(z)} m` : ''}`; }
   else if (s.t === 'run') { const r = net.byRun.get(s.id); ic = runIc(r.color, r.ref); sub = `${r.label && !r.conn ? 'Piste ' + r.label + ', ' : ''}${r.len ? KM(r.len) : 'zone de glisse'}${r.drop > 9 ? `, ${r.drop} m de dénivelé` : ''}`; }
   else { const z = net.eleAt(s.lon, s.lat); sub = z == null ? '' : Math.round(z) + ' m d’altitude'; }
-  if (s.t !== 'pt') { const k = s.t + ':' + s.id, off = (S.rules[k] || {}).off === day(); extra = `<div class="row"><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée aujourd’hui' : 'Signaler fermée'}</button></div>`; }
+  if (s.t !== 'pt') { const k = s.t + ':' + s.id, off = isOff(k); extra = `<div class="row"><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée aujourd’hui' + (byGroup(k) ? ', selon ' + esc(byGroup(k)) : '') : 'Signaler fermée'}</button></div>`; }
   else extra = `<div class="row"><button class="sec" data-a="friendHere">Un ami est ici</button></div>`;
   el.innerHTML = `<div class="hd">${ic}<div><b>${esc(i.name)}</b><div class="soft">${esc(sub)}</div></div><button data-a="unsel" aria-label="Fermer la fiche">✕</button></div>
   <div class="row"><button class="sec" data-a="from">Départ</button><button class="pri" data-a="via">Étape</button><button class="sec" data-a="to">Arrivée</button></div>${extra}`;
@@ -310,7 +316,7 @@ function card() {
 
 /* ---------- Panneau ---------- */
 let hPos = 1; const hs = () => wide() ? ['26px', '55dvh', '94dvh'] : ['calc(76px + var(--b))', '46dvh', 'calc(100dvh - var(--t) - 40px)'];
-function setH(i) { hPos = i; document.documentElement.style.setProperty('--h', hs()[i]); if (on3) { draw(); setTimeout(draw, 120); setTimeout(draw, 260); } }
+function setH(i) { hPos = i; document.documentElement.dataset.h = i; document.documentElement.style.setProperty('--h', hs()[i]); if (on3) { draw(); setTimeout(draw, 120); setTimeout(draw, 260); } }
 { let y0 = null; const gr = $('#grip'); gr.onpointerdown = e => { y0 = e.clientY; gr.setPointerCapture(e.pointerId); }; gr.onpointerup = e => { if (y0 == null) return; const d = e.clientY - y0; y0 = null; if (Math.abs(d) < 8) setH(hPos === 1 ? 2 : 1); else setH(Math.max(0, Math.min(2, hPos + (d > 0 ? -1 : 1)))); }; gr.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setH((hPos + 1) % 3); } }; }
 const standalone = () => navigator.standalone || matchMedia('(display-mode: standalone)').matches;
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -337,6 +343,7 @@ function vRoute() {
   let h = `<button class="dom" data-a="areas"><span>${esc(area().name)}</span><small>Changer</small></button>${rows}<div class="row"><button class="sec" data-a="add">+ Étape</button><button class="sec" data-a="loop">Boucle vers le départ</button></div>
   <div class="row"><label>Heure de départ<input type="time" id="fDep" value="${esc(S.depart)}"></label><label>Être arrivé avant<input type="time" id="fLim" value="${esc(S.limit)}"></label></div>
   <p class="soft">${S.depart ? `${sec(S.depart) < nowS() - 600 ? `${esc(S.depart)} est déjà passé aujourd’hui. ` : ''}<button class="sec" data-a="nowDep">Partir maintenant</button>` : 'Sans heure de départ, le calcul part de maintenant (ou de 09:00 la nuit).'}</p>
+  <div class="row"><label>Niveau maximal<select id="fLvl">${NIV.map((n, i) => `<option value="${i}" ${S.lvl === i ? 'selected' : ''}>Piste ${n}</option>`).join('')}</select></label><label>Téléskis<select id="fDrag"><option value="">Acceptés</option><option value="1" ${S.noDrag ? 'selected' : ''}>À éviter</option></select></label></div>
   <button class="pri wide" data-a="calc">Calculer l’itinéraire</button>`;
   return h + `<div id="res">${vResult()}</div>`;
 }
@@ -348,6 +355,9 @@ function vResult() {
     h += `<div class="sum"><div><b>${HM(r.start)} à ${HM(r.end)}</b>${DUR(r.end - r.start)}</div><div><b>${L.filter(l => l.kind === 'lift').length}</b>remontées</div><div><b>${KM(sum(l => l.kind === 'run', 'len'))}</b>de pistes</div></div>
     ${late ? `<div class="warn err">Arrivée ${HM(r.end)}, après votre limite de ${esc(r.limit)}.</div>` : ''}
     ${r.last ? `<div class="warn">${r.last}</div>` : ''}${(r.warn || []).map(w => `<div class="warn">${esc(w)}</div>`).join('')}
+    ${L.some(l => (l.kind === 'lift' || l.kind === 'run') && isOff(l.kind + ':' + l.id)) ? `<div class="warn err">Signalé fermé sur ce trajet : ${esc([...new Set(L.filter(l => (l.kind === 'lift' || l.kind === 'run') && isOff(l.kind + ':' + l.id)).map(legName))].join(', '))}. Recalculez l’itinéraire.</div>` : ''}
+    ${S.lvl < 3 && L.some(l => l.kind === 'run' && !l.label) ? '<div class="warn">Une piste de ce trajet n’a pas de niveau indiqué sur la carte : vérifiez sa couleur sur place.</div>' : ''}
+    ${S.lvl < 3 && L.some(l => l.kind === 'run' && NIV.indexOf(l.label) > S.lvl) ? '<div class="warn">Une piste que vous avez choisie dépasse votre niveau maximal.</div>' : ''}
     ${L.some(l => l.label === 'noire') ? '<div class="warn">Cet itinéraire passe par une piste noire.</div>' : ''}
     ${L.some(l => l.kind === 'walk' && !/^Rejoindre/.test(l.name)) ? '<div class="warn">Traversée de village à faire à pied ou en navette : vérifiez l’accès sur place.</div>' : ''}
     <div class="row">${S.follow ? '<button class="sec" data-a="stop">Arrêter le guidage</button>' : '<button class="pri" data-a="go">Démarrer</button>'}<button class="sec" data-a="keep">Enregistrer</button></div>
@@ -367,28 +377,47 @@ const sharing = () => !!S.group && S.share === day();
 const people = () => [...S.live.map(f => Object.assign({ live: f.id }, f)), ...S.friends];
 function personRow(f) {
   const d = me ? C.dist(me.lon, me.lat, f.lon, f.lat) : null, k = f.live ? 'live:' + f.live : 'f:' + S.friends.indexOf(f), old = Date.now() - f.at > 900000;
-  return `<div class="li">${runIc(old ? '#7d7482' : '#c2188f', f.name.trim().slice(0, 2))}<div><b>${esc(f.name)}</b><small>${f.live ? 'En direct, vu ' : 'Position reçue '}${ago(f.at)}${d != null ? ', à ' + KM(d) : ''}</small></div>${f.live ? '<span></span>' : `<button data-a="delF" data-k="${k}" aria-label="Supprimer">✕</button>`}</div>
+  return `<div class="li">${runIc(old ? '#7d7482' : '#c2188f', f.name.trim().slice(0, 2))}<div><b>${esc(f.name)}</b><small>${msgOf(f) ? `<span class="say">« ${esc(f.q.s)} » ${ago(f.q.at)}</span>` : ''}${f.live ? 'En direct, vu ' : f.rdv ? 'Reçu ' : 'Position reçue '}${ago(f.at)}${d != null ? ', à ' + KM(d) : ''}</small></div>${f.live ? '<span></span>' : `<button data-a="delF" data-k="${k}" aria-label="Supprimer">✕</button>`}</div>
   <div class="row" style="margin-top:6px"><button class="pri" data-a="join" data-k="${esc(k)}">Rejoindre</button><button class="sec" data-a="viaF" data-k="${esc(k)}">Étape</button><button class="sec" data-a="seeF" data-k="${esc(k)}">Voir</button></div>`;
 }
 let liveErr = '', liveOut = 0;
-const vPeople = () => people().map(personRow).join('') || '<p class="soft">Personne sur la carte pour l’instant.</p>';
+const vPeople = () => S.mute.filter(f => S.group && msgOf(f)).map(f => `<div class="li">${runIc('#7d7482', f.name.trim().slice(0, 2))}<div><b>${esc(f.name)}</b><small><span class="say">« ${esc(f.q.s)} » ${ago(f.q.at)}</span>Position non partagée</small></div><span></span></div>`).join('') + people().map(personRow).join('') || '<p class="soft">Personne sur la carte pour l’instant.</p>';
 const vLiveState = () => (liveOut ? `<p class="soft">${liveOut} membre${liveOut > 1 ? 's' : ''} du groupe hors de ce domaine.</p>` : '') + (liveErr ? `<div class="warn err">${esc(liveErr)}</div>` : sharing() ? '<div class="warn ok">Vous êtes visible par le groupe jusqu’à ce soir, tant que l’app reste ouverte à l’écran.</div>' : '<p class="soft">Le groupe ne vous voit pas.</p>');
 function vGroup() {
   if (S.group) return `<h2>Groupe « ${esc(S.group.name)} »</h2><div id="lst">${vLiveState()}</div>
     <button class="${sharing() ? 'off' : 'pri'} wide" data-a="share">${sharing() ? 'Arrêter de partager ma position' : 'Partager ma position en direct'}</button>
     <div class="row"><button class="sec" data-a="invite">Inviter</button><button class="sec" data-a="leave">Quitter le groupe</button></div>
-    <p class="soft">Toute personne qui a l’invitation voit les positions du groupe.</p>`;
+    <p class="soft">Toute personne qui a l’invitation voit les positions du groupe. Les pistes et remontées que vous signalez fermées sont envoyées au groupe, même sans partager votre position.</p>`;
   return `<h2>Groupe en direct</h2><p class="soft">Un ami a déjà un groupe ? Copiez son invitation, puis touchez « Coller » ci-dessus.</p>
   <details ${S.db ? 'open' : ''}><summary>Créer un groupe</summary><label>Nom du groupe<input id="gName" maxlength="40" autocomplete="off" placeholder="Ski du jour"></label>
   <label>Adresse de la base Firebase<input id="gDb" inputmode="url" autocapitalize="off" autocorrect="off" autocomplete="off" value="${esc(S.db)}" placeholder="https://….firebasedatabase.app"></label><div id="gErr"></div>
   <button class="pri wide" data-a="mkGroup" style="margin-top:10px">Créer le groupe</button>
   <details><summary>Comment obtenir cette adresse (une seule fois)</summary><ol><li>Sur console.firebase.google.com, créez un projet gratuit. Google Analytics est inutile.</li><li>Ouvrez Realtime Database, puis « Créer une base de données ». Choisissez la Belgique et le mode verrouillé.</li><li>Onglet « Règles » : remplacez tout par le texte ci-dessous, puis « Publier ».</li><li>Onglet « Données » : copiez l’adresse qui commence par https:// et collez-la ci-dessus.</li></ol><pre>${esc(Share.RULES)}</pre><button class="sec wide" data-a="cpRules">Copier les règles</button></details></details>`;
 }
+let meetR = null, meetNo = new Set();
+const pk = f => f.live ? 'live:' + f.live : 'f:' + S.friends.indexOf(f), guests = () => people().filter(f => !f.rdv);
+function vMeet() {
+  const g = guests(); if (!g.length || !net) return '';
+  const inG = g.filter(f => !meetNo.has(f.name)), old = inG.filter(f => Date.now() - f.at > 1200000);
+  let h = `<h2>Point de rendez-vous</h2><p class="soft">Touchez un prénom pour le retirer ou le remettre.</p><div class="chips"><span class="chip on">Moi</span>${g.map(f => `<button class="chip ${meetNo.has(f.name) ? '' : 'on'}" data-a="meetT" data-k="${esc(pk(f))}">${esc(f.name)}</button>`).join('')}</div>
+  <button class="pri wide" data-a="meet" ${inG.length ? '' : 'disabled'}>Où se retrouver au plus vite ?</button>`;
+  if (old.length) h += `<p class="soft">Position ancienne : ${esc(old.map(f => f.name + ' ' + ago(f.at)).join(', '))}.</p>`;
+  if (meetR && meetR.msg) h += `<div class="warn err">${esc(meetR.msg)}</div>`;
+  else if (meetR) h += meetR.places.map((p, i) => `<div class="li">${p.kind === 'resto' ? IC.pause : p.kind === 'place' ? IC.pt : IC.lift}<div><b>${esc(p.name)}</b><small>Tous là vers ${HM(p.last)}. ${esc(meetR.names.map((n, q) => `${n} ${HM(p.at[q])}`).join(', '))}</small></div><span></span></div><div class="row" style="margin-top:6px"><button class="pri" data-a="meetGo" data-i="${i}">Y aller</button><button class="sec" data-a="meetSend" data-i="${i}">Envoyer</button><button class="sec" data-a="meetSee" data-i="${i}">Voir</button></div>`).join('') + '<p class="soft">Calculé avec vos réglages : niveau, rythme et horaires. Un restaurant peut être fermé ou complet.</p>';
+  return h;
+}
+function meetCands() {
+  const c = [], seen = new Set(), add = (l, n, w) => { if (seen.has(n)) return; seen.add(n); c.push({ node: n, lon: net.lon[n], lat: net.lat[n], kind: 'lift', name: `${w} ${liftName(l)}` }); };
+  for (const l of net.lifts) if (l.name) { add(l, l.bottom, 'Départ'); add(l, l.top, 'Arrivée'); }
+  for (const p of net.places) if (p.kind === 'resto' || p.rank === 'town' || p.rank === 'village') c.push({ lon: p.lon, lat: p.lat, name: p.name, kind: p.kind === 'resto' ? 'resto' : 'place' });
+  return c;
+}
 function vFriends() {
   return `<label style="margin-top:0">Mon prénom<input id="myName" maxlength="30" autocomplete="off" value="${esc(S.name)}"></label>
   <div class="row"><button class="pri" style="flex:1.8;padding:0 6px" data-a="sendPos">Envoyer ma position</button><button class="sec" data-a="paste">Coller</button></div>
   <p class="soft">« Coller » lit le message copié : la position d’un ami, une invitation de groupe ou des horaires.</p>
-  <h2>Sur la carte</h2><div id="ppl">${vPeople()}</div>
+  <div id="msgs">${vMsgs()}</div>
+  <h2>Sur la carte</h2><div id="ppl">${vPeople()}</div><div id="rdv">${vMeet()}</div>
   ${vGroup()}
   <details id="man"><summary>Saisir une position à la main</summary><label>Prénom<input id="fName" autocomplete="off" maxlength="30"></label><label>Lien, message ou coordonnées<textarea id="fPos" rows="3" placeholder="Lien Plans, Google Maps ou WhatsApp, ou 46.19, 6.77"></textarea></label>
   <div id="fErr"></div><button class="pri wide" data-a="addF" style="margin-top:10px">Placer sur la carte</button>
@@ -396,13 +425,13 @@ function vFriends() {
 }
 let hq = '';
 const ownClose = () => net.lifts.filter(l => (S.rules['lift:' + l.id] || {}).close);
-const vReset = () => { const n = ownClose().length; return n ? `<button class="sec wide" data-a="allClose">Mettre toutes les remontées à cette heure</button><p class="soft">${n} remontée${n > 1 ? 's ont' : ' a'} une heure différente, affichée en noir.</p>` : '<p class="soft">Cette heure vaut pour toutes les remontées. Changez une remontée ci-dessous si elle ferme à une autre heure.</p>'; };
+const vReset = () => { const n = ownClose().length; return n ? `<button class="sec wide" data-a="allClose">Réinitialiser toutes les heures à ${defClose()}</button><p class="soft">${n} remontée${n > 1 ? 's ont' : ' a'} une heure choisie à part, en noir. Les autres suivent l’heure commune, en gris.</p>` : '<p class="soft">Cette heure vaut pour toutes les remontées. Changez une remontée ci-dessous si elle ferme à une autre heure.</p>'; };
 function hoursList() { const h = document.createElement('div'); h.innerHTML = vHours(); for (const i of ['#hl', '#hr']) $(i).innerHTML = h.querySelector(i).innerHTML; }
 function vHours() {
   const inR = new Set((S.cur && S.cur.legs || []).filter(l => l.kind === 'lift').map(l => l.id)), q = C.norm(hq);
-  const has = l => S.rules['lift:' + l.id] && (S.rules['lift:' + l.id].close || S.rules['lift:' + l.id].off === day());
+  const has = l => isOff('lift:' + l.id) || (S.rules['lift:' + l.id] || {}).close;
   const list = net.lifts.filter(l => l.name && (!q || C.norm(liftName(l)).includes(q))).sort((a, b) => (inR.has(b.id) - inR.has(a.id)) || (!!has(b) - !!has(a)) || a.name.localeCompare(b.name, 'fr')).slice(0, q ? 60 : 200);
-  const runsOff = Object.entries(S.rules).filter(([k, r]) => /^run/.test(k) && r.off === day()).map(([k]) => [k, net.byRun.get(+k.slice(4))]).filter(x => x[1]);
+  const runsOff = [...rules()].filter(([k, r]) => /^run/.test(k) && r.off).map(([k]) => [k, net.byRun.get(+k.slice(4))]).filter(x => x[1]);
   return `<label style="margin-top:0">Heure de fermeture pour toutes les remontées<input type="time" id="fClose" value="${esc(defClose())}"></label><div id="hr" style="margin-top:10px">${vReset()}</div>
   <div class="row"><button class="sec" data-a="sendHours">Envoyer mes horaires</button><button class="sec" data-a="paste">Coller des horaires</button></div>
   <div class="row"><label>Attente par remontée<select id="fWait">${[0, 2, 4, 6, 10, 15].map(m => `<option value="${m}" ${S.wait === m ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
@@ -410,14 +439,15 @@ function vHours() {
   <div class="warn">Les heures ne viennent pas des stations. Reportez celles des panneaux, surtout pour les liaisons entre la France et la Suisse.</div>
   ${runsOff.length ? '<h2>Pistes fermées aujourd’hui</h2>' + runsOff.map(([k, r]) => `<div class="li">${runIc(r.color, r.ref)}<div><b>${esc(runName(r))}</b></div><button class="sec" data-a="off" data-k="${k}">Rouvrir</button></div>`).join('') : ''}
   <h2>Remontées</h2><input id="hq" type="search" placeholder="Chercher une remontée" value="${esc(hq)}">
-  <div id="hl">${list.map(l => { const k = 'lift:' + l.id, r = S.rules[k] || {}, off = r.off === day(); return `<div class="li">${IC.lift}<div><b>${esc(l.name)}</b><small>${esc(l.type)}${inR.has(l.id) ? ', sur l’itinéraire' : ''}</small></div><span class="act"><span class="hc"><input type="time" data-close="${k}" class="${r.close ? '' : 'def'}" value="${esc(r.close || defClose())}" aria-label="Fermeture de ${esc(l.name)}"><small>Heure de fermeture</small></span><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée' : 'Ouverte'}</button></span></div>`; }).join('') || '<p class="soft">Aucune remontée trouvée.</p>'}</div>
+  <div id="hl">${list.map(l => { const k = 'lift:' + l.id, r = S.rules[k] || {}, off = isOff(k), by = off && byGroup(k); return `<div class="li">${IC.lift}<div><b>${esc(l.name)}</b><small>${esc(l.type)}${inR.has(l.id) ? ', sur l’itinéraire' : ''}${by ? ', fermée selon ' + esc(by) : ''}</small></div><span class="act"><span class="hc"><input type="time" data-close="${k}" class="${r.close ? '' : 'def'}" value="${esc(r.close || defClose())}" aria-label="Fermeture de ${esc(l.name)}"><small>Heure de fermeture</small></span><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée' : 'Ouverte'}</button></span></div>`; }).join('') || '<p class="soft">Aucune remontée trouvée.</p>'}</div>
   <p class="soft">En gris : heure commune à toutes. « Fermée » ne vaut que pour aujourd’hui.</p>`;
 }
 function vData() {
   const d = t => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
-  return `<h2>${esc(area().name)}</h2>${loading ? loadBox() : `<div class="sum"><div><b>${net.lifts.length}</b>remontées</div><div><b>${net.runs.filter(r => r.name || r.ref).length}</b>pistes nommées</div></div>
+  return `<p class="ver">Skolli, version ${VERSION}</p><h2>${esc(area().name)}</h2>${loading ? loadBox() : `<div class="sum"><div><b>${net.lifts.length}</b>remontées</div><div><b>${net.runs.filter(r => r.name || r.ref).length}</b>pistes nommées</div></div>
   <p>Téléchargée le ${d(meta.at)}. Disponible sans réseau.</p>${meta.relief ? '' : '<div class="warn err">Le relief n’a pas pu être téléchargé. Le sens de certaines pistes et les durées sont moins sûrs : actualisez la carte.</div>'}
   <button class="pri wide" data-a="areas">Changer de domaine</button><button class="sec wide" style="margin-top:10px" data-a="dl">Actualiser cette carte</button><div class="row"><button class="sec" data-a="exp">Exporter le fichier</button><button class="sec" data-a="imp">Importer</button></div>`}
+  <h2>Une idée, un problème ?</h2><textarea id="idea" rows="3" maxlength="1500" placeholder="Ce qui manque, ce qui est faux sur la carte, ce qui vous gêne…">${esc(S.idea)}</textarea><button class="sec wide" style="margin-top:10px" data-a="sendIdea">Envoyer mon idée</button><p class="soft">Envoyez le message à la personne qui vous a donné Skolli. Il contient votre texte, le domaine, la version de l’app et celle du téléphone, pas votre position.</p>
   <h2>Affichage</h2><button class="sec wide" data-a="iso">${S.iso === false ? 'Afficher' : 'Masquer'} les courbes de niveau</button>
   <h2>Avant de partir</h2><ol><li>Calculez puis enregistrez l’itinéraire.</li><li>Passez en mode avion et rouvrez l’app depuis son icône.</li><li>Vérifiez que la carte et l’itinéraire s’affichent. Le GPS fonctionne aussi en mode avion.</li></ol>
   <h2>À savoir</h2><p>L’ouverture réelle des pistes et des remontées n’est pas connue de l’app. La signalisation et les consignes des pisteurs priment toujours.</p>
@@ -485,7 +515,11 @@ async function calc(stops, t0) {
   if (r.error) {
     const nm = real[r.at] ? real[r.at].name : 'cette étape', free = C.plan(net, real, Math.min(t, 9 * 3600), Object.assign({}, o, { rules: new Map(), close: 86400 }));
     let msg = `Aucun passage trouvé jusqu’à « ${nm} » avec les pistes connues de la carte. Essayez un point plus proche d’une remontée ou d’une piste.`;
-    if (!free.error) {
+    const easy = S.lvl < 3 || S.noDrag ? C.plan(net, real, t, Object.assign({}, o, { max: 3, noDrag: false })) : null;
+    if (easy && !easy.error) {
+      const no = [...new Set(easy.legs.filter(l => l.kind === 'run' && net.byRun.get(l.id).ways.some(w => w.diff && C.LEVEL[w.diff] > S.lvl) || l.kind === 'lift' && S.noDrag && C.DRAG[net.byLift.get(l.id).kind]).map(l => l.kind === 'run' ? `${legName(l)} (${l.label})` : legName(l)))];
+      msg = `Pas de passage vers « ${nm} » avec vos choix${S.lvl < 3 ? ` (piste ${NIV[S.lvl]} au maximum${S.noDrag ? ', sans téléski' : ''})` : ' (sans téléski)'}.${no.length ? ` Il faudrait prendre : ${no.join(', ')}.` : ''}`;
+    } else if (!free.error) {
       const off = free.legs.filter(l => (l.kind === 'lift' || l.kind === 'run') && (o.rules.get(l.kind + ':' + l.id) || {}).off).map(legName);
       msg = off.length ? `« ${nm} » n’est pas accessible : ${off.join(', ')} est signalé fermé et il n’y a pas d’autre passage à temps.` : `Trop tard pour « ${nm} » : en partant à ${HM(t)}, une remontée du trajet serait déjà fermée.`;
     }
@@ -543,12 +577,12 @@ function guide() {
   const el = $('#guide'); if (!S.follow || !S.cur || S.cur.error) { el.hidden = true; return; }
   const L = S.cur.legs, l = L[S.leg], n = L[S.leg + 1], left = (l.t1 - l.t0) * (1 - (l.pts.length ? pos.f : 0)), eta = nowS() + left + (S.cur.end - l.t1), lim = sec(S.limit);
   const A = S.cur.stops[S.cur.stops.length - 1];
-  let al = ''; const mv = A.live && freshStop(A), far = mv ? C.dist(mv.lon, mv.lat, A.lon, A.lat) : 0;
-  if (far > 250) al = `${esc(A.name)} a bougé de ${KM(far)}. Recalculez.`; else if (offBy > 130) al = `Vous êtes à ${KM(offBy)} de l’itinéraire.`; else if (lim != null && eta > lim) al = `Arrivée estimée après ${esc(S.limit)}.`;
+  let al = ''; const shut = L.slice(S.leg).find(l => (l.kind === 'lift' || l.kind === 'run') && isOff(l.kind + ':' + l.id)); const mv = A.live && freshStop(A), far = mv ? C.dist(mv.lon, mv.lat, A.lon, A.lat) : 0;
+  if (shut) al = `${esc(legName(shut))} : signalé fermé. Recalculez.`; else if (far > 250) al = `${esc(A.name)} a bougé de ${KM(far)}. Recalculez.`; else if (offBy > 130) al = `Vous êtes à ${KM(offBy)} de l’itinéraire.`; else if (lim != null && eta > lim) al = `Arrivée estimée après ${esc(S.limit)}.`;
   else if (back === 'non') al = `Aucun trajet à temps vers ${esc(A.name)}.`; else if (back && back.lifts) al = `Dernier départ direct vers ${esc(A.name)} : ${HM(back.t)}.`;
   el.innerHTML = `<div class="now">${legIc(l)}<div><b>${esc(legName(l))}</b>${esc(legSub(l).replace('liaison, ', ''))}</div><div class="big">${l.kind === 'lift' || l.kind === 'pause' ? DUR(left) : KM(l.pts.length ? pos.left || l.len : l.len)}</div></div>
   <div class="nxt"><span>${n ? 'Puis ' + esc(legName(n)) : 'Dernière étape'}</span><span>Arrivée ${HM(eta)}</span></div>${al ? `<div class="al">${al}</div>` : ''}
-  <div class="row"><button data-a="prevL" aria-label="Étape précédente">◀</button><button data-a="nextL" aria-label="Étape suivante">▶</button><button class="${offBy > 130 || far > 250 ? 'pri' : ''}" data-a="redo">Recalculer</button><button data-a="stop">Arrêter</button></div>`;
+  <div class="row"><button data-a="prevL" aria-label="Étape précédente">◀</button><button data-a="nextL" aria-label="Étape suivante">▶</button><button class="${shut || offBy > 130 || far > 250 ? 'pri' : ''}" data-a="redo">Recalculer</button><button data-a="stop">Arrêter</button></div>`;
   el.hidden = false;
 }
 
@@ -556,50 +590,107 @@ function guide() {
 const who = k => k[0] === 'l' ? S.live.find(f => f.id === k.slice(5)) : S.friends[+k.slice(2)];
 const fStop = (f, k) => Object.assign({ t: 'pt', lon: f.lon, lat: f.lat, name: f.name, sub: 'Ami' }, k && k[0] === 'l' ? { live: f.id } : {});
 const freshStop = s => { const f = s && s.live && S.live.find(x => x.id === s.live); return f ? Object.assign({}, s, { lon: f.lon, lat: f.lat }) : s; };
-function putFriend(name, p, at) { const f = { name, lon: p.lon, lat: p.lat, at: at || Date.now() }, i = S.friends.findIndex(x => C.norm(x.name) === C.norm(name)); i < 0 ? S.friends.push(f) : S.friends[i] = f; save(); }
+function putFriend(name, p, at, rdv) { const f = { name, lon: p.lon, lat: p.lat, at: at || Date.now(), rdv: !!rdv }, i = S.friends.findIndex(x => C.norm(x.name) === C.norm(name)); i < 0 ? S.friends.push(f) : S.friends[i] = f; save(); }
 /* lit un texte reçu ; renvoie un message d'erreur ou '' */
 function receive(txt, name) {
   const g = Share.readInvite(txt); if (g) { ask = g; render(); $('#body').scrollTop = 0; return ''; }
   const h = Share.readHours(txt); if (h) { askH = h; render(); $('#body').scrollTop = 0; return ''; }
   if (/#h=/.test(txt)) return 'Ces horaires sont incomplets. Copiez le message entier.';
   if (/#g=/.test(txt)) return 'Cette invitation est incomplète. Copiez le message entier.';
-  const p = C.parsePosition(txt), info = Share.readPosText(txt) || {}; name = name || info.name;
+  const p = C.parsePosition(txt), info = Share.readPosText(txt) || {}; name = info.rdv ? info.name : name || info.name;
   if (p.error === 'court') return 'Ce lien court ne contient pas la position. Ouvrez-le dans Plans ou Google Maps, copiez les coordonnées affichées, puis collez-les.';
   if (p.error) return 'Aucune position trouvée. Copiez le message reçu, un lien Plans ou Google Maps, ou des coordonnées comme 46.1923, 6.7741.';
   if (!C.inArea(p)) return outMsg('Cette position', p);
   if (!name) { $('#man').open = true; $('#fPos').value = `${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`; $('#fName').focus(); toast('Position trouvée. Indiquez le prénom.'); return ''; }
-  putFriend(name, p, info.at); render(); if (net) center(p.lon, p.lat, 4); toast(name + ' est sur la carte.'); return '';
+  putFriend(name, p, info.at, info.rdv); render(); if (net) center(p.lon, p.lat, 4); toast(name + ' est sur la carte.'); return '';
 }
 function addFriend() { const n = $('#fName').value.trim(), t = $('#fPos').value, e = !n && !/#[gh]=/.test(t) && !Share.readPosText(t) ? 'Indiquez un prénom.' : receive(t, n); if (e) $('#fErr').innerHTML = `<div class="warn err">${esc(e)}</div>`; }
-async function give(text) {
-  if (navigator.share) try { await navigator.share({ text }); return; } catch (e) { if (e.name === 'AbortError') return; }
-  try { await navigator.clipboard.writeText(text); toast('Message copié. Collez-le dans WhatsApp ou Messages.'); } catch (e) { toast('Impossible de partager depuis ce navigateur.'); }
+async function give(text) {            // vrai si le message est parti vers une autre app ou copié
+  if (navigator.share) try { await navigator.share({ text }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
+  try { await navigator.clipboard.writeText(text); toast('Message copié. Collez-le dans WhatsApp ou Messages.'); return true; } catch (e) { toast('Impossible de partager depuis ce navigateur.'); }
 }
 const myName = () => { const n = (S.name || '').trim(); if (!n) { toast('Indiquez d’abord votre prénom.'); const f = $('#myName'); if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); } } return n; };
 
+/* ---------- Secours ---------- */
+let sosT = null;
+const DMS = (v, a, b) => { const x = Math.abs(v), d = Math.floor(x), m = Math.floor((x - d) * 60), s = ((x - d) * 60 - m) * 60; return `${d}°${String(m).padStart(2, '0')}'${s.toFixed(1).padStart(4, '0')}" ${v < 0 ? b : a}`; };
+function nearest() {                    // piste et remontée nommées les plus proches
+  let R = null, rd = 400, L = null, ld = 1500; if (!net || !me) return '';
+  for (const P of net.pistes) if (P.run.name || P.run.ref) for (const n of P.nodes) { const d = C.dist(me.lon, me.lat, net.lon[n], net.lat[n]); if (d < rd) { rd = d; R = P; } }
+  for (const l of net.lifts) if (l.name) for (const n of [l.bottom, l.top]) { const d = C.dist(me.lon, me.lat, net.lon[n], net.lat[n]); if (d < ld) { ld = d; L = [l, n]; } }
+  return [R && `Piste ${R.label && !R.conn ? R.label + ' ' : ''}${runName(R.run)}, à ${KM(rd)}`, L && `${L[1] === L[0].top ? 'Arrivée' : 'Départ'} ${liftName(L[0])}, à ${KM(ld)}`].filter(Boolean).join('. ');
+}
+const telOf = s => String(s || '').replace(/^(\s*(?:\+|00).*?)\(0\)/, '$1').replace(/[^\d+]/g, '');
+function sosPos() {
+  if (!me) return `<div class="warn err"><b>${gpsErr ? 'Position introuvable' : 'Recherche de votre position…'}</b><br>Appelez sans attendre. Donnez le nom de la piste et le numéro de la balise la plus proche.</div>`;
+  const z = net && net.eleAt ? net.eleAt(me.lon, me.lat) : null, old = Date.now() - me.at > 120000;
+  return `<div class="coord"><b>${me.lat.toFixed(5)}, ${me.lon.toFixed(5)}</b><span>${DMS(me.lat, 'N', 'S')}  ${DMS(me.lon, 'E', 'O')}</span><span>Précision ${Math.round(me.acc)} m${z == null ? '' : `, altitude environ ${Math.round(z)} m`}</span>${old ? `<span class="olds">Position prise ${ago(me.at)}</span>` : ''}</div>${nearest() ? `<p><b>${esc(nearest())}</b></p>` : ''}`;
+}
+function sos() {
+  const n = S.sos[S.area] || '', t = telOf(n);
+  $('#sosB').innerHTML = `<a class="call big" href="tel:112">Appeler le 112</a><p class="soft">Numéro d’urgence en France et en Suisse.</p><div id="sosP">${sosPos()}</div><button class="sec wide" data-a="sosSend">Envoyer ma position par message</button>
+  ${t ? `<a class="call" href="tel:${esc(t)}">Appeler les pistes : ${esc(n)}</a>` : ''}<label>Secours des pistes, ${esc(area() ? area().name : 'domaine')}<input id="sosN" type="tel" value="${esc(n)}" placeholder="Numéro au dos du forfait ou sur le plan"></label>
+  <h2>Autres numéros</h2><div class="nums"><a href="tel:15"><b>15</b> SAMU, France</a><a href="tel:144"><b>144</b> Ambulance, Suisse. À utiliser en Valais (Champéry, Morgins…)</a><a href="tel:1414"><b>1414</b> Rega, hélicoptère, Suisse sauf Valais</a><a href="sms:114"><b>114</b> Par SMS, France, si vous ne pouvez pas parler ou entendre</a></div>
+  <h2>En attendant les secours</h2><ol><li>Protégez : plantez des skis en croix en amont de la victime.</li><li>Alertez : lieu, nombre de blessés, état de la personne. Ne raccrochez pas en premier.</li><li>Couvrez la victime et ne la déplacez pas, sauf danger immédiat.</li></ol>
+  <p class="soft">Pas de réseau ? Essayez quand même le 112, qui peut passer par un autre opérateur. Sinon, envoyez quelqu’un à la remontée la plus proche. Cette page s’ouvre sans réseau, mais l’appel et le message en demandent.</p>`;
+}
+function openSos() { $('#sos').hidden = false; sos(); gps(true); clearInterval(sosT); sosT = setInterval(() => { const p = $('#sosP'); if (p) p.innerHTML = sosPos(); }, 3000); }
+
 /* ---------- Groupe en direct ---------- */
-let ask = null, askH = null, busy = false, lastSent = null, sentAt = 0;
+let ask = null, askH = null, busy = false, again = false, lastSent = null, sentAt = 0;
 const liveOn = () => S.group && document.visibilityState === 'visible';
 async function tick() {
-  if (busy || !liveOn()) return; busy = true; const g = S.group;
+  if (busy) { again = true; return; } if (!liveOn()) return; busy = true; const g = S.group;
   try {
     if (S.share && !sharing()) { await Share.remove(g, S.mid); S.share = ''; save(); }   // le partage d'hier s'efface
-    if (sharing() && me && Date.now() - me.at < 300000 && myOk() && (!lastSent || Date.now() - sentAt > 55000 || C.dist(me.lon, me.lat, lastSent.lon, lastSent.lat) > 15)) {
-      const p = { lon: me.lon, lat: me.lat }; await Share.send(g, S.mid, { n: S.name, la: +me.lat.toFixed(6), lo: +me.lon.toFixed(6), a: Math.round(me.acc) }); lastSent = p; sentAt = Date.now();
+    const cl = Object.keys(S.rules).filter(k => S.rules[k].off === day()).slice(0, 20).map(Share.key), q = myMsg(), cs = cl.length || q ? day() + cl.join() + '|' + (q ? q.join() : '') : '', near = me && Date.now() - me.at < 300000;
+    if (cs !== S.sc || sharing() && near && (!lastSent || Date.now() - sentAt > 55000 || C.dist(me.lon, me.lat, lastSent.lon, lastSent.lat) > 15)) {
+      const p = sharing() && me ? { lon: me.lon, lat: me.lat } : null, late = me ? Math.round((Date.now() - me.at) / 1000) : 0;
+      if (p || cl.length || q) await Share.send(g, S.mid, Object.assign({ n: S.name }, p ? { la: +me.lat.toFixed(6), lo: +me.lon.toFixed(6), a: Math.round(me.acc) } : {}, p && late > 60 ? { d: late } : {}, cl.length ? { f: cl } : {}, q ? { q } : {})); else await Share.remove(g, S.mid);
+      lastSent = p; sentAt = Date.now(); S.sc = cs;
     }
     const l = await Share.list(g, S.mid); if (S.group !== g) return;
-    const rec = l.filter(f => Date.now() - f.at < 12 * 3600000); S.live = rec.filter(f => C.inArea(f)); liveOut = rec.length - S.live.length; liveErr = ''; save();
+    groupClosed(l); newMsgs(l); const rec = l.filter(f => f.loc && Date.now() - f.at < 12 * 3600000); S.live = rec.filter(f => C.inArea(f)); liveOut = rec.length - S.live.length; liveErr = ''; save();
   } catch (e) { liveErr = e.status === 401 || e.status === 403 ? 'La base refuse l’accès : vérifiez les règles Firebase.' : e.status === 404 ? 'Base introuvable : vérifiez son adresse.' : 'Pas de réseau pour le groupe. Dernières positions connues.'; }
-  finally { busy = false; showLive(); }
+  finally { busy = false; showLive(); if (again) { again = false; setTimeout(tick, 300); } }
+}
+/* messages rapides : visibles 30 minutes */
+const MSGT = 1800000, myMsg = () => S.msg && Date.now() - S.msg[1] * 1000 < MSGT ? S.msg : null, msgOf = f => f.q && Date.now() - f.q.at < MSGT ? f.q : null;
+function newMsgs(l) {
+  const nw = l.filter(f => msgOf(f) && S.seen[f.id] !== f.q.at); for (const f of nw) S.seen[f.id] = f.q.at;
+  S.mute = l.filter(f => !f.loc && msgOf(f)).map(f => ({ id: f.id, name: f.name, q: f.q }));
+  if (nw.length) toast(nw.map(f => `${f.name} : ${f.q.s}`).join(' · '));
+}
+const vMsgs = () => { const q = myMsg(); return S.group ? `<h2>Message au groupe</h2><div class="chips msgs">${Share.MSG.map((t, i) => `<button class="chip ${q && q[0] === i ? 'on' : ''}" data-a="msg" data-i="${i}">${t}</button>`).join('')}</div><p class="soft">${q ? `« ${Share.MSG[q[0]]} » ${S.sc.endsWith('|' + q.join()) ? `envoyé à ${HM(sec(new Date(q[1] * 1000).toTimeString()))}, visible 30 minutes` : 'en attente de réseau'}. Touchez de nouveau pour l’effacer.${sharing() ? '' : ' Votre position n’est pas partagée.'}` : 'Un appui suffit. Vos amis le voient quand Skolli est ouvert. En cas d’accident, utilisez SOS.'}</p>` : ''; };
+function groupClosed(l) {
+  const old = S.gc && S.gc.day === day() ? S.gc.m : {}, m = {}, d0 = new Date().toDateString();
+  for (const f of l) if (new Date(f.at).toDateString() === d0) for (let k of f.closed) { if (net && /^run/.test(k)) { const r = net.byRun.get(+k.slice(4)); if (r) k = 'run:' + r.id; } m[k] = m[k] || f.name; }
+  S.gc = { day: day(), m }; const nw = Object.keys(m).filter(k => !old[k] && !(S.rules[k] || {}).off), nm = k => { const x = net && (/^run/.test(k) ? net.byRun.get(+k.slice(4)) : net.byLift.get(+k.slice(5))); return x ? (/^run/.test(k) ? runName(x) : liftName(x)) : ''; };
+  const first = nw.find(nm); if (first) toast(`${m[first]} signale : ${nm(first)} fermé${nw.length > 1 ? ` (et ${nw.length - 1} autre${nw.length > 2 ? 's' : ''})` : ''}.`);
+  if (Object.keys(m).sort().join() !== Object.keys(old).sort().join()) { if (tab === 'hours' && net && !/INPUT|SELECT/.test((document.activeElement || {}).tagName)) hoursList(); if (tab === 'route' && $('#res')) $('#res').innerHTML = vResult(); }
 }
 const myOk = () => !!(S.name || '').trim();
-function showLive() { if (tab === 'friends') { const a = $('#ppl'), b = $('#lst'); if (a) a.innerHTML = vPeople(); if (b) b.innerHTML = vLiveState(); } if (S.follow) guide(); draw(); }
+function showLive() { if (tab === 'friends') { const m = $('#rdv'); if (m && !!m.innerHTML !== !!vMeet()) m.innerHTML = vMeet(); const a = $('#ppl'), b = $('#lst'); const w = $('#msgs'); if (w) w.innerHTML = vMsgs(); if (a) a.innerHTML = vPeople(); if (b) b.innerHTML = vLiveState(); } if (S.follow) guide(); draw(); }
 const idle = async () => { for (let i = 0; busy && i < 130; i++) await new Promise(r => setTimeout(r, 100)); };
-async function stopShare() { S.share = ''; lastSent = null; save(); await idle(); if (S.group) await Share.remove(S.group, S.mid); }
-function enter(g) { S.group = g; S.mid = Share.rnd(12); S.live = []; S.share = ''; S.db = S.db || g.url; liveErr = ''; lastSent = null; save(); render(); tick(); }
+async function stopShare() { S.share = ''; lastSent = null; S.sc = ''; save(); await idle(); S.sc = ''; if (S.group) await Share.remove(S.group, S.mid); }
+function enter(g) { S.group = g; S.mid = Share.rnd(12); S.live = []; S.share = ''; S.sc = ''; S.gc = null; S.msg = null; S.mute = []; S.seen = {}; S.db = S.db || g.url; liveErr = ''; lastSent = null; save(); render(); tick(); }
 
 /* ---------- Actions ---------- */
 const A = {
+  reload() { save(); location.reload(); },
+  sos() { openSos(); }, sosX() { $('#sos').hidden = true; clearInterval(sosT); },
+  sosSend() { if (!me) return toast('Position pas encore trouvée.'); give(`Besoin d’aide. ${(S.name || '').trim() ? S.name.trim() + ' est' : 'Je suis'} ici (relevé à ${HM(sec(new Date(me.at).toTimeString()))}, précision ${Math.round(me.acc)} m) : https://maps.google.com/?q=${me.lat.toFixed(6)},${me.lon.toFixed(6)} ${nearest()}`); },
+  async sendIdea() { const x = $('#idea').value.trim(); if (!x) { $('#idea').focus(); return toast('Écrivez d’abord votre idée.'); } const os = (/(?:iPhone OS|CPU OS|Android) ([\d_.]+)/.exec(navigator.userAgent) || [])[0] || 'autre appareil'; if (await give(`Idée pour Skolli${S.name ? ', de ' + S.name : ''} :\n${x}\n\n(version ${VERSION}, ${area() ? area().name : 'aucun domaine'}, ${os.replace(/_/g, '.')})`)) { S.idea = ''; save(); if ($('#idea')) $('#idea').value = ''; } },
+  msg(d) { if (!S.name.trim() && !myName()) return; const i = +d.i, q = myMsg(); S.msg = q && q[0] === i ? null : [i, Math.floor(Date.now() / 1000)]; save(); $('#msgs').innerHTML = vMsgs(); tick(); },
+  meetT(d) { const f = who(d.k); if (!f) return; meetNo.has(f.name) ? meetNo.delete(f.name) : meetNo.add(f.name); meetR = null; $('#rdv').innerHTML = vMeet(); },
+  async meet() {
+    if (!await needMe()) return; const g = guests().filter(f => !meetNo.has(f.name)), all = [me, ...g], names = ['Moi', ...g.map(f => f.name)]; if (!C.inArea(me)) return toast(outMsg('Votre position', me));
+    toast('Calcul du rendez-vous…'); await new Promise(r => setTimeout(r, 60)); const r = C.meet(net, all, meetCands(), nowS(), opts()); $('#toast').hidden = true;
+    meetR = r.stuck.length ? { msg: `${r.stuck.map(i => names[i]).join(', ')} : trop loin d’une piste ou d’une remontée.` } : r.places.length ? { places: r.places, names } : { msg: 'Aucun endroit accessible à tous maintenant, avec vos horaires, votre niveau maximal et vos choix de téléskis.' };
+    $('#rdv').innerHTML = vMeet(); $('#rdv').scrollIntoView({ block: 'start' });
+  },
+  async meetGo(d) { const p = meetR.places[d.i]; S.stops = [{ t: 'me' }, { t: 'pt', lon: p.lon, lat: p.lat, name: p.name, sub: 'Rendez-vous' }]; S.depart = ''; S.cur = null; S.follow = false; tab = 'route'; save(); render(); if (await calc()) { setH(1); fitRoute(); } },
+  meetSend(d) { const p = meetR.places[d.i]; give(Share.meetText(p.name.slice(0, 60), HM(p.last), p)); }, meetSee(d) { const p = meetR.places[d.i]; track(false); setH(1); select({ t: 'pt', lon: p.lon, lat: p.lat, name: p.name }); center(p.lon, p.lat, 5); },
   async locate() { locating = true; gpsErr = ''; showMe(); const ok = await needMe(); locating = false; if (!ok) gpsErr = gpsErr || 'introuvable'; showMe(); if (ok) { if (C.inArea(me)) center(me.lon, me.lat, 4); else toast(outMsg('Votre position', me)); } },
   dl() { download(area()); }, iso() { S.iso = S.iso === false; save(); render(); }, areas() { openAreas(); }, area(d) { choose(S.areas[d.id] || Areas.get(d.id)); },
   async rmArea(d, b) { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Supprimer ?'; b.classList.add('off'); return; } const a = S.areas[d.id]; delete S.areas[d.id]; S.saved = S.saved.filter(x => (x.area || 'pds') !== d.id); save(); for (const k of ['osm', 'dem', 'meta']) await kv('readwrite', s => s.delete(kid(k, d.id))); areaList(); toast(`Carte « ${a.name} » supprimée.`); },
@@ -608,7 +699,7 @@ const A = {
   unsel() { sel = null; card(); draw(); },
   from() { const s = sel.s; sel = null; tab = 'route'; setStop(0, s); }, via() { const s = sel.s; sel = null; tab = 'route'; via(s); }, to() { const s = sel.s; sel = null; tab = 'route'; setStop(S.stops.length - 1, s); },
   friendHere() { const s = sel.s; sel = null; tab = 'friends'; if (hPos !== 2) setH(2); render(); $('#man').open = true; $('#fPos').value = `${s.lat.toFixed(6)}, ${s.lon.toFixed(6)}`; $('#fName').focus(); },
-  off(d) { const r = S.rules[d.k] || (S.rules[d.k] = {}); r.off = r.off === day() ? '' : day(); if (!S.follow) S.cur = null; save(); render(); if (S.follow) toast('Noté. Touchez « Recalculer » pour en tenir compte.'); },
+  off(d) { const r = S.rules[d.k] || (S.rules[d.k] = {}), was = isOff(d.k); r.off = was || byGroup(d.k) ? '' : day(); r.on = was && byGroup(d.k) ? day() : ''; if (!S.follow) S.cur = null; save(); render(); tick(); if (S.follow) toast('Noté. Touchez « Recalculer » pour en tenir compte.'); },
   pick(d) { openSearch(+d.i); }, add() { openSearch(S.stops.length - 1, true); }, clr(d) { setStop(+d.i, null); }, rm(d) { S.stops.splice(+d.i, 1); changed(); },
   mv(d) { const i = +d.i, j = i + +d.d; [S.stops[i], S.stops[j]] = [S.stops[j], S.stops[i]]; changed(); },
   async loop() { const s = S.stops[0]; if (s && s.t === 'me') { if (!await needMe()) return; setStop(S.stops.length - 1, { t: 'pt', lon: me.lon, lat: me.lat, name: 'Retour au départ' }); } else if (s) setStop(S.stops.length - 1, Object.assign({}, s, { pause: 0 })); },
@@ -630,9 +721,9 @@ const A = {
   mkGroup() { const u = Share.cleanUrl($('#gDb').value), n = $('#gName').value.trim() || 'Ski'; if (!u) { $('#gErr').innerHTML = '<div class="warn err">Adresse non reconnue. Elle finit par firebasedatabase.app ou firebaseio.com.</div>'; return; } S.db = u; enter({ url: u, secret: Share.rnd(16), name: n }); toast('Groupe créé. Envoyez l’invitation à vos amis.'); },
   invite() { give(Share.invite(S.group, PAGE)); }, async cpRules() { try { await navigator.clipboard.writeText(Share.RULES); toast('Règles copiées.'); } catch (e) { toast('Sélectionnez le texte des règles pour le copier.'); } },
   async share() { if (sharing()) { render(); try { await stopShare(); toast('Vous n’êtes plus visible.'); } catch (e) { toast('Partage arrêté. Sans réseau, votre dernière position reste visible du groupe.'); } return render(); } if (!myName() || !await needMe()) return; S.share = day(); save(); awake(); render(); tick(); },
-  async leave() { const g = S.group; let ok = true; S.share = ''; try { await idle(); await Share.remove(g, S.mid); } catch (e) { ok = false; } S.group = null; S.share = ''; S.live = []; liveErr = ''; save(); render(); toast(ok ? 'Vous avez quitté le groupe.' : 'Groupe quitté. Sans réseau, votre dernière position n’a pas pu être effacée.'); },
+  async leave() { const g = S.group; let ok = true; S.share = ''; try { await idle(); await Share.remove(g, S.mid); } catch (e) { ok = false; } S.group = null; S.share = ''; S.sc = ''; S.gc = null; S.msg = null; S.mute = []; S.live = []; liveErr = ''; save(); render(); toast(ok ? 'Vous avez quitté le groupe.' : 'Groupe quitté. Sans réseau, votre dernière position n’a pas pu être effacée.'); },
   async accept() { const g = ask; ask = null; S.share = ''; if (S.group) try { await idle(); await Share.remove(S.group, S.mid); } catch (e) { /* hors réseau */ } enter(g); toast('Vous êtes dans le groupe. Votre position n’est pas encore partagée.'); }, refuse() { ask = null; render(); },
-  allClose(d, b) { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = `Effacer ${ownClose().length} heure${ownClose().length > 1 ? 's' : ''} individuelle${ownClose().length > 1 ? 's' : ''} ?`; b.classList.add('off'); return; } for (const l of ownClose()) S.rules['lift:' + l.id].close = ''; save(); stale(); hoursList(); toast('Toutes les remontées ferment à ' + defClose() + '.'); },
+  allClose(d, b) { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = `Confirmer : ${defClose()} partout`; b.classList.add('off'); return; } for (const l of ownClose()) S.rules['lift:' + l.id].close = ''; save(); stale(); hoursList(); toast('Toutes les remontées ferment à ' + defClose() + '.'); },
   sendHours() { give(Share.hoursText(S.area, area().name, defClose(), ownClose().map(l => [l.id, S.rules['lift:' + l.id].close]), PAGE)); }, noHours() { askH = null; render(); },
   okHours() { const h = askH; askH = null; if (h.area === S.area) for (const l of ownClose()) S.rules['lift:' + l.id].close = ''; S.closes[h.area] = h.def; for (const [id, t] of h.closes) (S.rules['lift:' + id] || (S.rules['lift:' + id] = {})).close = t; if (!S.follow) S.cur = null; tab = 'hours'; save(); render(); toast(h.area === S.area ? 'Horaires appliqués.' : 'Horaires gardés pour ce domaine.'); },
   async cpInv() { try { await navigator.clipboard.writeText(PAGE + inv); toast('Copié. Ouvrez l’app, puis Amis > Coller.'); } catch (e) { toast('Copiez le message d’invitation reçu.'); } },
@@ -643,15 +734,17 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-a]')
 $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.tab; if (tab === 'friends' && S.name && me === null) navigator.permissions && navigator.permissions.query({ name: 'geolocation' }).then(p => p.state === 'granted' && gps(true)).catch(() => {}); if (hPos === 0) setH(1); sel = null; render(); $('#body').scrollTop = 0; };
 document.addEventListener('change', e => {
   const t = e.target, set = (k, v) => { S[k] = v; save(); };
-  if (t.id === 'fDep' || t.id === 'fLim') { const k = t.id === 'fDep' ? 'depart' : 'limit'; if (S[k] === t.value) return; S[k] = t.value; if (!S.follow) S.cur = null; save(); $('#res').innerHTML = vResult(); $('#btnFit').hidden = !S.cur; draw(); }
+  if (t.id === 'fLvl' || t.id === 'fDrag') { if (t.id === 'fLvl') S.lvl = +t.value; else S.noDrag = !!t.value; if (!S.follow) S.cur = null; save(); $('#res').innerHTML = vResult(); $('#btnFit').hidden = !S.cur; draw(); }
+  else if (t.id === 'fDep' || t.id === 'fLim') { const k = t.id === 'fDep' ? 'depart' : 'limit'; if (S[k] === t.value) return; S[k] = t.value; if (!S.follow) S.cur = null; save(); $('#res').innerHTML = vResult(); $('#btnFit').hidden = !S.cur; draw(); }
   else if (t.id === 'myName') { S.name = t.value.trim(); save(); lastSent = null; }
   else if (t.id === 'fClose') { if (!t.value) t.value = defClose(); S.closes[S.area] = t.value; save(); stale(); hoursList(); } else if (t.id === 'fWait') { set('wait', +t.value); stale(); } else if (t.id === 'fSki') { set('ski', t.value); stale(); }
   else if (t.dataset.close) { (S.rules[t.dataset.close] || (S.rules[t.dataset.close] = {})).close = t.value; t.classList.toggle('def', !t.value); if (!t.value) t.value = defClose(); save(); stale(); $('#hr').innerHTML = vReset(); }
   else if (t.dataset.pause) { S.stops[t.dataset.pause].pause = +t.value; changed(); }
 });
 const stale = () => { if (S.cur && !S.follow) { S.cur = null; save(); draw(); $('#btnFit').hidden = true; } };
-document.addEventListener('input', e => { if (e.target.id === 'hq') { hq = e.target.value; hoursList(); } });
+document.addEventListener('input', e => { if (e.target.id === 'idea') { S.idea = e.target.value; save(); } if (e.target.id === 'sosN') { S.sos[S.area] = e.target.value.trim(); save(); } if (e.target.id === 'hq') { hq = e.target.value; hoursList(); } });
 $('#btnMe').onclick = async () => { if (await needMe()) { track(true); center(me.lon, me.lat, 5); if (!C.inArea(me)) { track(false); toast(outMsg('Votre position', me)); home(); } } };
+$('#btnSos').onclick = openSos;
 $('#btn3').onclick = () => set3(!on3); $('#btnN').onclick = () => { cam.yaw = 0; draw(); };
 $('#btnFit').onclick = () => { track(false); fitRoute(); };
 
@@ -661,7 +754,11 @@ setInterval(() => { if (S.follow) guide(); }, 20000); setInterval(tick, 15000);
 let inv = '';
 { const g = Share.readInvite(location.hash), h = Share.readHours(location.hash); if (g || h) { if (standalone() || !iOS) { ask = g; askH = h; tab = 'friends'; } else inv = location.hash; } if (location.hash) history.replaceState(null, '', location.pathname); }
 (async () => {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    const sw = navigator.serviceWorker, had = !!sw.controller;       // nouvelle version installée : proposer de recharger
+    sw.addEventListener('controllerchange', () => { if (!had) return; const b = $('#banner'); b.innerHTML = '<div class="row" style="margin:0;align-items:center"><span>Nouvelle version prête</span><button class="pri" data-a="reload">Mettre à jour</button></div>'; b.hidden = false; });
+    sw.register('sw.js').then(r => { let t = Date.now(); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - t > 60000) { t = Date.now(); r.update().catch(() => {}); } }); }).catch(() => {});
+  }
   try {
     if (!S.area) { const o = await get('osm'), m = await get('meta'); if (o && m) { const a = Areas.get('pds'); await put('osm:pds', o); await put('dem:pds', await get('dem') || null); await put('meta:pds', m); S.areas.pds = { id: 'pds', name: a.name, box: a.box }; S.area = 'pds'; save(); for (const k of ['osm', 'dem', 'meta']) await kv('readwrite', s => s.delete(k)); } }
     if (S.area) await load(S.area);
