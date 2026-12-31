@@ -1,7 +1,7 @@
 /* Skolli – interface. Tout est calculé et stocké sur le téléphone. */
 (() => {
 'use strict';
-const C = window.Core, Share = window.Share, Areas = window.Areas, $ = s => document.querySelector(s);
+const C = window.Core, Share = window.Share, Areas = window.Areas, Relief = window.Relief, $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const day = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 const nowS = () => { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(); };
@@ -104,11 +104,13 @@ function build(data, relief) {
 }
 
 /* ---------- Carte ---------- */
-const cv = $('#map'), g = cv.getContext('2d'); let W = 0, H = 0, dpr = 1, view = { x: C.DW / 2, y: C.DH / 2, k: .5 }, paths = null, dirty = true;
-const scr = (x, y) => [(x - view.x) * view.k + W / 2, (y - view.y) * view.k + H / 2], scrLL = p => scr(...C.toWorld(p[0], p[1]));
-const unscr = (sx, sy) => C.toLonLat((sx - W / 2) / view.k + view.x, (sy - H / 2) / view.k + view.y);
+const cv = $('#map'), c3 = $('#map3'), g = cv.getContext('2d'); let W = 0, H = 0, dpr = 1, view = { x: C.DW / 2, y: C.DH / 2, k: .5 }, paths = null, dirty = true;
+let v3 = null, on3 = false, iso = null, lineSrc = null; const cam = { yaw: 0, pitch: .7 };
+const freeC = () => wide() ? [W / 2 + 210, H / 2] : [W / 2, Math.max(60, (H - $('#sheet').offsetHeight + (S.follow ? 170 : 0)) / 2)];
+const scr = (x, y) => { if (on3) { const p = v3.project(x, y); return p || [-9999, -9999, 0]; } return [(x - view.x) * view.k + W / 2, (y - view.y) * view.k + H / 2]; }, scrLL = p => scr(...C.toWorld(p[0], p[1]));
+const unscr = (sx, sy) => { if (on3) { const q = v3.ground(sx, sy); return q ? C.toLonLat(...q) : null; } return C.toLonLat((sx - W / 2) / view.k + view.x, (sy - H / 2) / view.k + view.y); };
 const wide = () => innerWidth >= 760, draw = () => { dirty = true; };
-function size() { dpr = Math.min(devicePixelRatio || 1, 3); W = innerWidth; H = innerHeight; cv.width = W * dpr; cv.height = H * dpr; draw(); }
+function size() { dpr = Math.min(devicePixelRatio || 1, 3); W = innerWidth; H = innerHeight; cv.width = W * dpr; cv.height = H * dpr; c3.width = Math.round(W * Math.min(dpr, 2)); c3.height = Math.round(H * Math.min(dpr, 2)); draw(); }
 function prepare() {
   const xy = n => C.toWorld(net.lon[n], net.lat[n]);
   const mk = ns => { const p = new Path2D(); ns.forEach((n, i) => { const [x, y] = xy(n); i ? p.lineTo(x, y) : p.moveTo(x, y); }); return p; };
@@ -140,14 +142,51 @@ function hill() {
   x.putImageData(im, 0, 0); return c;
 }
 const LX = { lift: '#14213d', walk: '#7a3d00', link: '#6b7280' };
+/* courbes de niveau en plan, avec l'altitude sur les courbes maîtresses */
+function courbes(k, boxes, T) {
+  if (!dem || S.iso === false) return; if (!iso || iso.dem !== dem) iso = new Relief.Contours(dem, C.DW, C.DH);
+  const iv = Relief.interval(k), hw = W / 2 / k, hh = H / 2 / k, { blocks, ready } = iso.visible(view.x - hw, view.y - hh, view.x + hw, view.y + hh, iv, 12); if (!ready) draw();
+  g.strokeStyle = '#8a5224'; for (const b of blocks) { g.globalAlpha = .34; g.lineWidth = .8 / k; g.stroke(b.minor); g.globalAlpha = .62; g.lineWidth = 1.3 / k; g.stroke(b.major); } g.globalAlpha = 1;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.font = '600 11px -apple-system,system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; const seen = [];
+  for (const b of blocks) for (const l of b.labels) { const [x, y] = scr(l.x, l.y); if (x < 20 || y < 20 || x > W - 20 || y > H - 20 || seen.some(q => Math.hypot(q[0] - x, q[1] - y) < 105)) continue; seen.push([x, y]); let a = l.a; if (Math.cos(a) < 0) a += Math.PI; g.save(); g.translate(x, y); g.rotate(a); g.strokeStyle = '#ffffffdd'; g.lineWidth = 3.5; g.strokeText(l.s, 0, 0); g.fillStyle = '#7a4315'; g.fillText(l.s, 0, 0); g.restore(); }
+  T();
+}
+/* scène 3D : relief, pistes et remontées ; les noms restent dessinés par-dessus */
+function scene3(legs, dim, w) {
+  if (v3.src !== shade) { v3.terrain(dem, C.DW, C.DH, shade, C.M_PER_WORLD); lineSrc = null; }
+  const xy = n => C.toWorld(net.lon[n], net.lat[n]), air = n => { const [x, y] = xy(n); return [x, y, v3.height(x, y) + 14]; }, ll = p => C.toWorld(p[0], p[1]);
+  const pts = (l, a) => l.kind === 'lift' ? a.map(p => { const [x, y] = ll(p); return [x, y, v3.height(x, y) + 15]; }) : a.map(ll);
+  if (lineSrc !== paths) {
+    v3.lines('zones', net.pistes.filter(P => P.area).map(P => ({ pts: P.nodes.map(xy), color: P.color }))); v3.lines('pistes', net.pistes.filter(P => !P.area).map(P => ({ pts: P.nodes.map(xy), color: P.color, dash: P.conn || P.raw || P.diff === 'freeride' })));
+    v3.lines('lifts', net.lifts.map(l => ({ pts: l.nodes.map(air), color: '#14213d' }))); lineSrc = paths; v3.cur = v3.selk = undefined;
+  }
+  if (v3.cur !== S.cur || v3.leg !== S.leg) { v3.lines('route', legs.flatMap(l => (l.approach ? [{ pts: l.approach.map(ll), color: LX.link }] : []).concat({ pts: pts(l, l.pts), color: l.kind === 'run' ? l.color : LX[l.kind] || LX.link }))); v3.cur = S.cur; v3.leg = S.leg; }
+  if (v3.selk !== sel) { v3.lines('sel', sel && sel.nodes ? sel.nodes.map(ns => ({ pts: sel.s.t === 'lift' ? ns.map(air) : ns.map(xy), color: '#ff4fa3' })) : []); v3.selk = sel; }
+  const [cx, cy] = freeC(); v3.camera({ x: view.x, y: view.y, k: view.k, yaw: cam.yaw, pitch: cam.pitch, W, H, cx, cy });
+  v3.render([['zones', 1.2, null, dim], ['pistes', w + 2, '#ffffff', dim], ['pistes', w, null, dim], ['lifts', 1.8, null, dim], ['route', 15, '#14213d'], ['route', 11, '#ffcb05'], ['route', 4, null], ['sel', 7, null]], S.iso === false ? 0 : Relief.interval(view.k), Math.min(dpr, 2));
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H); $('#btnN svg').style.transform = `rotate(${-cam.yaw}rad)`;
+}
+function set3(v) {
+  if (v === on3) return;
+  if (v) {
+    if (!net) return; if (!dem) { toast('La vue 3D a besoin du relief : actualisez la carte du domaine.'); return; }
+    try { if (!v3) { v3 = new Relief.View3D(c3); c3.addEventListener('webglcontextlost', e => { e.preventDefault(); set3(false); }); c3.addEventListener('webglcontextrestored', () => { v3 = null; }); } } catch (e) { v3 = null; toast('La vue 3D n’est pas disponible sur ce téléphone.'); return; }
+    if (v3.g.isContextLost()) { toast('Vue 3D interrompue. Réessayez dans un instant.'); return; }
+  }
+  const [cx, cy] = freeC(), dx = (cx - W / 2) / view.k, dy = (cy - H / 2) / view.k; view.x += v ? dx : -dx; view.y += v ? dy : -dy; on3 = v; cam.yaw = 0; cam.pitch = .7;
+  c3.hidden = !v; $('#btnN').hidden = !v; $('#btn3').textContent = v ? '2D' : '3D'; clampV();
+  if (v && !S.tip3) { S.tip3 = 1; save(); toast('Un doigt : déplacer. Deux doigts : zoomer, tourner, ou glisser vers le haut pour incliner.'); }
+}
 function frame() {
   requestAnimationFrame(frame); if (!dirty) return; dirty = false;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = '#eceaf1'; g.fillRect(0, 0, W, H); if (!net || !paths || loading && loading.name && !net) return;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = '#eceaf1'; g.fillRect(0, 0, W, H); if (!net || !paths) { if (on3) set3(false); return; }
   if (dem && !shade) shade = hill();
-  const k = view.k, T = () => g.setTransform(dpr * k, 0, 0, dpr * k, dpr * (W / 2 - view.x * k), dpr * (H / 2 - view.y * k));
+  const k = view.k, legs = S.cur && !S.cur.error ? S.cur.legs.filter(l => l.pts.length > 1) : [], dim = legs.length ? .5 : 1, w = Math.max(1.6, Math.min(4.5, 1 + k * .5)), boxes = [];
+  if (on3) scene3(legs, dim, w); else {
+  const T = () => g.setTransform(dpr * k, 0, 0, dpr * k, dpr * (W / 2 - view.x * k), dpr * (H / 2 - view.y * k));
   T(); g.imageSmoothingQuality = 'high'; if (shade) g.drawImage(shade, 0, 0);
   g.lineCap = g.lineJoin = 'round';
-  const legs = S.cur && !S.cur.error ? S.cur.legs.filter(l => l.pts.length > 1) : [], dim = legs.length ? .5 : 1, w = Math.max(1.6, Math.min(4.5, 1 + k * .5));
+  courbes(k, boxes, T);
   g.globalAlpha = dim;
   for (const [c, p, closed] of paths.areas) { g.fillStyle = g.strokeStyle = c; g.lineWidth = 1 / k; if (closed) { g.globalAlpha = dim * .16; g.fill(p); g.globalAlpha = dim; } g.stroke(p); }
   for (const q of paths.groups) { g.strokeStyle = '#fff'; g.lineWidth = (w + 2) / k; g.stroke(q.p); }
@@ -161,60 +200,71 @@ function frame() {
   g.setLineDash([]); g.globalAlpha = 1;
   if (sel && sel.nodes) { g.strokeStyle = '#ff4fa3'; g.lineWidth = 7 / k; sel.nodes.forEach(ns => { line(ns.map(n => [net.lon[n], net.lat[n]])); g.stroke(); }); }
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
   /* flèches de sens */
-  for (const l of legs) { let acc = 30; for (let i = 1; i < l.pts.length; i++) { const a = scrLL(l.pts[i - 1]), b = scrLL(l.pts[i]), d = Math.hypot(b[0] - a[0], b[1] - a[1]); if (!d) continue; let s = 70 - acc; while (s <= d) { const x = a[0] + (b[0] - a[0]) * s / d, y = a[1] + (b[1] - a[1]) * s / d; if (x > -9 && y > -9 && x < W + 9 && y < H + 9) { g.save(); g.translate(x, y); g.rotate(Math.atan2(b[1] - a[1], b[0] - a[0])); g.beginPath(); g.moveTo(-5, -6); g.lineTo(6, 0); g.lineTo(-5, 6); g.closePath(); g.fillStyle = '#fff'; g.strokeStyle = '#14213d'; g.lineWidth = 1.5; g.fill(); g.stroke(); g.restore(); } s += 70; } acc = (acc + d) % 70; } }
+  for (const l of legs) { let acc = 30; if (on3 && l.kind === 'lift') continue; for (let i = 1; i < l.pts.length; i++) { const a = scrLL(l.pts[i - 1]), b = scrLL(l.pts[i]), d = Math.hypot(b[0] - a[0], b[1] - a[1]); if (!d) continue; let s = 70 - acc; while (s <= d) { const x = a[0] + (b[0] - a[0]) * s / d, y = a[1] + (b[1] - a[1]) * s / d; if (x > -9 && y > -9 && x < W + 9 && y < H + 9 && !(on3 && (a[2] < .4 * k || v3.hidden(b[3])))) { g.save(); g.translate(x, y); g.rotate(Math.atan2(b[1] - a[1], b[0] - a[0])); g.beginPath(); g.moveTo(-5, -6); g.lineTo(6, 0); g.lineTo(-5, 6); g.closePath(); g.fillStyle = '#fff'; g.strokeStyle = '#14213d'; g.lineWidth = 1.5; g.fill(); g.stroke(); g.restore(); } s += 70; } acc = (acc + d) % 70; } }
   /* étiquettes sans chevauchement */
-  const boxes = []; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; let nb = 0;
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; let nb = 0;
   for (const L of paths.labels) {
-    if (k < L.min || nb > 70) continue; const [x, y] = scr(L.x, L.y); if (x < -40 || y < -10 || x > W + 40 || y > H + 10) continue;
+    if (nb > 70 || !on3 && k < L.min) continue; const [x, y, ke, p3] = scr(L.x, L.y); if (on3 && ke < Math.max(L.min, k * .35)) continue; if (x < -40 || y < -10 || x > W + 40 || y > H + 10) continue;
     g.font = `${L.big ? '700 15px' : L.lift ? '600 13px' : '600 12.5px'} -apple-system,system-ui,sans-serif`;
-    const tw = g.measureText(L.s).width / 2 + 4; if (boxes.some(b => Math.abs(b[0] - x) < b[2] + tw && Math.abs(b[1] - y) < 17)) continue;
+    const tw = g.measureText(L.s).width / 2 + 4; if (boxes.some(b => Math.abs(b[0] - x) < b[2] + tw && Math.abs(b[1] - y) < 17) || on3 && v3.hidden(p3)) continue;
     boxes.push([x, y, tw]); nb++; g.strokeStyle = '#ffffffee'; g.lineWidth = 4; g.strokeText(L.s, x, y); g.fillStyle = L.c; g.fillText(L.s, x, y);
   }
   const dot = (lo, la, c, s, ink) => { const [x, y] = scrLL([lo, la]); g.beginPath(); g.arc(x, y, 14, 0, 7); g.fillStyle = c; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3; g.stroke(); g.font = '700 14px -apple-system,system-ui,sans-serif'; g.fillStyle = ink || '#fff'; g.fillText(s, x, y + .5); };
   S.stops.forEach((s, i) => { const p = stopPos(s); if (p && s.t !== 'me') dot(p[0], p[1], '#14213d', i === 0 ? 'D' : i === S.stops.length - 1 ? 'A' : String(i)); });
   for (const f of people()) dot(f.lon, f.lat, Date.now() - f.at > 900000 ? '#7d7482' : '#c2188f', (f.name || '?').trim().slice(0, 2));
   if (sel && !sel.nodes) dot(sel.lon, sel.lat, '#ff4fa3', '');
-  if (me) { const [x, y] = scrLL([me.lon, me.lat]); g.beginPath(); g.arc(x, y, Math.max(12, Math.min(200, me.acc / C.M_PER_WORLD * k)), 0, 7); g.fillStyle = '#1766c926'; g.fill(); g.beginPath(); g.arc(x, y, 9, 0, 7); g.fillStyle = '#0a7bff'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3.5; g.stroke(); }
+  if (me) { const [x, y] = scrLL([me.lon, me.lat]); g.beginPath(); g.arc(x, y, Math.max(12, Math.min(200, me.acc / C.M_PER_WORLD * (on3 ? 0 : k))), 0, 7); g.fillStyle = '#1766c926'; g.fill(); g.beginPath(); g.arc(x, y, 9, 0, 7); g.fillStyle = '#0a7bff'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3.5; g.stroke(); }
 }
-const clampV = () => { view.k = Math.max(.25, Math.min(45, view.k)); view.x = Math.max(0, Math.min(C.DW, view.x)); view.y = Math.max(0, Math.min(C.DH, view.y)); draw(); };
+const clampV = () => { view.k = Math.max(.25, Math.min(on3 ? 22 : 45, view.k)); view.x = Math.max(0, Math.min(C.DW, view.x)); view.y = Math.max(0, Math.min(C.DH, view.y)); draw(); };
 function fit(pts) {
   if (!pts.length) return; let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
   for (const p of pts) { const [x, y] = C.toWorld(p[0], p[1]); a = Math.min(a, x); b = Math.min(b, y); c = Math.max(c, x); d = Math.max(d, y); }
   const sh = wide() ? 0 : $('#sheet').offsetHeight, left = wide() ? 430 : 0, top = S.follow ? 210 : 60, fw = W - left - 60, fh = Math.max(80, H - sh - top - 40);
-  view.k = Math.min(fw / Math.max(c - a, 8), fh / Math.max(d - b, 8), 14); view.x = (a + c) / 2 - left / 2 / view.k; view.y = (b + d) / 2 + (H / 2 - (top + fh / 2 + 10)) / view.k; clampV();
+  view.k = Math.min(fw / Math.max(c - a, 8), fh / Math.max(d - b, 8), 14); if (on3) { view.k *= .85; view.x = (a + c) / 2; view.y = (b + d) / 2; return clampV(); } view.x = (a + c) / 2 - left / 2 / view.k; view.y = (b + d) / 2 + (H / 2 - (top + fh / 2 + 10)) / view.k; clampV();
 }
 const home = () => { if (net) fit(net.lifts.map(l => [net.lon[l.top], net.lat[l.top]])); };
 const fitRoute = () => S.cur && !S.cur.error && fit(S.cur.legs.flatMap(l => l.pts));
-function center(lo, la, k) { const [x, y] = C.toWorld(lo, la); if (k) view.k = Math.max(view.k, k); view.x = x - (wide() ? 210 / view.k : 0); view.y = y + (wide() ? 0 : ($('#sheet').offsetHeight - (S.follow ? 170 : 0)) / 2 / view.k); clampV(); }
+function center(lo, la, k) { const [x, y] = C.toWorld(lo, la); if (k) view.k = Math.max(view.k, k); if (on3) { view.x = x; view.y = y; return clampV(); } view.x = x - (wide() ? 210 / view.k : 0); view.y = y + (wide() ? 0 : ($('#sheet').offsetHeight - (S.follow ? 170 : 0)) / 2 / view.k); clampV(); }
 
 const ptr = new Map(); let moved = 0, pinch = 0, tracking = false;
 cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]); if (ptr.size === 1) moved = 0; pinch = 0; });
 cv.addEventListener('pointermove', e => {
   const o = ptr.get(e.pointerId); if (!o) return; const n = [e.clientX, e.clientY];
-  if (ptr.size === 1) { moved += Math.hypot(n[0] - o[0], n[1] - o[1]); if (moved > 6) { view.x -= (n[0] - o[0]) / view.k; view.y -= (n[1] - o[1]) / view.k; track(false); clampV(); } }
+  if (ptr.size === 1) { moved += Math.hypot(n[0] - o[0], n[1] - o[1]); if (moved > 6 && on3) { pan3(n[0] - o[0], n[1] - o[1]); track(false); } else if (moved > 6) { view.x -= (n[0] - o[0]) / view.k; view.y -= (n[1] - o[1]) / view.k; track(false); clampV(); } }
   ptr.set(e.pointerId, n);
-  if (ptr.size === 2) { moved = 99; const [a, b] = [...ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; if (pinch) { zoom(d / pinch[0], ...m); view.x -= (m[0] - pinch[1]) / view.k; view.y -= (m[1] - pinch[2]) / view.k; track(false); clampV(); } pinch = [d, ...m]; }
+  if (ptr.size === 2 && on3) { moved = 99; two3(); } else if (ptr.size === 2) { moved = 99; const [a, b] = [...ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; if (pinch) { zoom(d / pinch[0], ...m); view.x -= (m[0] - pinch[1]) / view.k; view.y -= (m[1] - pinch[2]) / view.k; track(false); clampV(); } pinch = [d, ...m]; }
 });
+function pan3(dx, dy) { const s = Math.sin(cam.yaw), c = Math.cos(cam.yaw), a = -dx / view.k, b = dy / view.k / Math.max(.35, Math.sin(cam.pitch)); view.x += a * c + b * s; view.y -= b * c - a * s; clampV(); }
+let g3 = null;
+function two3() {                         // zoom + rotation, ou inclinaison si les deux doigts glissent ensemble
+  const [a, b] = [...ptr.values()], q = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), r: Math.atan2(b[1] - a[1], b[0] - a[0]), a: a[1], b: b[1], m: (a[1] + b[1]) / 2 }; track(false);
+  if (!pinch) { pinch = 1; g3 = { s: q, l: q, mode: '' }; return; } const { s, l } = g3, wr = v => Math.atan2(Math.sin(v), Math.cos(v));
+  if (!g3.mode) { const ya = q.a - s.a, yb = q.b - s.b; if (Math.abs(q.d - s.d) > 14 || Math.abs(wr(q.r - s.r)) > .12) g3.mode = 'z'; else if (Math.abs(ya) > 9 && Math.abs(yb) > 9 && ya * yb > 0) g3.mode = 't'; else return; g3.l = q; return; }
+  if (g3.mode === 't') cam.pitch = Math.max(.2, Math.min(1.55, cam.pitch + (q.m - l.m) * .006)); else { view.k *= q.d / Math.max(1, l.d); cam.yaw = wr(cam.yaw - wr(q.r - l.r)); }
+  g3.l = q; clampV();
+}
 const up = e => { if (!ptr.delete(e.pointerId)) return; pinch = 0; if (e.type === 'pointerup' && moved < 8 && !ptr.size) tap(e.clientX, e.clientY); };
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
 function zoom(f, sx, sy) { const x = (sx - W / 2) / view.k + view.x, y = (sy - H / 2) / view.k + view.y; view.k = Math.max(.25, Math.min(45, view.k * f)); view.x = x - (sx - W / 2) / view.k; view.y = y - (sy - H / 2) / view.k; clampV(); }
-cv.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(-e.deltaY * .0015), e.clientX, e.clientY); }, { passive: false });
+cv.addEventListener('wheel', e => { e.preventDefault(); if (on3) { if (e.shiftKey) { cam.yaw += (e.deltaX || e.deltaY) * .003; } else if (e.altKey) cam.pitch = Math.max(.2, Math.min(1.55, cam.pitch + e.deltaY * .002)); else view.k *= Math.exp(-e.deltaY * .0015); return clampV(); } zoom(Math.exp(-e.deltaY * .0015), e.clientX, e.clientY); }, { passive: false });
 document.addEventListener('gesturestart', e => e.preventDefault());
 function segD(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))); return [Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy), t]; }
 function tap(sx, sy) {
-  if (!net) return; const p = [(sx - W / 2) / view.k + view.x, (sy - H / 2) / view.k + view.y], lim = 20 / view.k; let best = null, bd = lim;
-  const test = (ns, f, bias) => { let q = null; for (const n of ns) { const r = C.toWorld(net.lon[n], net.lat[n]); if (q) { const d = segD(p, q, r)[0] + bias / view.k; if (d < bd) { bd = d; best = f; } } q = r; } };
+  if (!net) return; const p = on3 ? [sx, sy] : [(sx - W / 2) / view.k + view.x, (sy - H / 2) / view.k + view.y], px = on3 ? 1 : view.k, lim = 20 / px; let best = null, bd = lim;
+  const test = (ns, f, bias) => { let q = null; for (const n of ns) { let r = C.toWorld(net.lon[n], net.lat[n]); if (on3) r = v3.project(r[0], r[1]); if (q && r) { const d = segD(p, q, r)[0] + bias / px; if (d < bd && !(on3 && v3.hidden(r[3]))) { bd = d; best = f; } } q = r; } };
   net.lifts.forEach(l => test(l.nodes, { t: 'lift', id: l.id }, 0)); net.pistes.forEach(P => P.area || test(P.nodes, { t: 'run', id: P.run.id }, 2));
   if (!best) net.pistes.forEach(P => P.area && test(P.nodes, { t: 'run', id: P.run.id }, 2));
-  const [lon, lat] = unscr(sx, sy); select(best || { t: 'pt', lon, lat, name: 'Point sur la carte' });
+  if (best) return select(best); const q = unscr(sx, sy); if (q) select({ t: 'pt', lon: q[0], lat: q[1], name: 'Point sur la carte' });
 }
 
 /* ---------- Lieux ---------- */
 const liftName = l => `${l.type} ${l.name || 'sans nom'}`;
 const runName = r => r.conn && !r.name ? 'Liaison' : r.name ? `${r.name}${r.ref && r.ref !== r.name ? ' (' + r.ref + ')' : ''}` : r.ref ? 'Piste ' + r.ref : 'Piste sans nom';
+const meSub = () => 'Ma position, ' + stopInfo({ t: 'me' }).sub;
 function stopInfo(s) {
-  if (!s) return { name: 'À choisir', sub: 'Touchez pour chercher, ou touchez la carte' };
+  if (!s) return { name: 'Destination', sub: 'Touchez pour chercher, ou touchez la carte' };
   if (s.t === 'me') return { name: 'Ma position', sub: me ? 'GPS à ' + Math.round(me.acc) + ' m près' : 'GPS en attente' };
   if (s.t === 'lift') { const l = net && net.byLift.get(s.id); return l ? { name: liftName(l), sub: 'Remontée à prendre' } : { name: s.name || 'Remontée absente de la carte', sub: '' }; }
   if (s.t === 'run') { const r = net && net.byRun.get(s.id); return r ? { name: runName(r), sub: r.label && !r.conn ? 'Piste ' + r.label + ' à descendre' : 'À parcourir' } : { name: s.name || 'Piste absente de la carte', sub: '' }; }
@@ -254,7 +304,7 @@ function card() {
 
 /* ---------- Panneau ---------- */
 let hPos = 1; const hs = () => wide() ? ['26px', '55dvh', '94dvh'] : ['calc(76px + var(--b))', '46dvh', 'calc(100dvh - var(--t) - 40px)'];
-function setH(i) { hPos = i; document.documentElement.style.setProperty('--h', hs()[i]); }
+function setH(i) { hPos = i; document.documentElement.style.setProperty('--h', hs()[i]); if (on3) { draw(); setTimeout(draw, 120); setTimeout(draw, 260); } }
 { let y0 = null; const gr = $('#grip'); gr.onpointerdown = e => { y0 = e.clientY; gr.setPointerCapture(e.pointerId); }; gr.onpointerup = e => { if (y0 == null) return; const d = e.clientY - y0; y0 = null; if (Math.abs(d) < 8) setH(hPos === 1 ? 2 : 1); else setH(Math.max(0, Math.min(2, hPos + (d > 0 ? -1 : 1)))); }; gr.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setH((hPos + 1) % 3); } }; }
 const standalone = () => navigator.standalone || matchMedia('(display-mode: standalone)').matches;
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -273,13 +323,13 @@ function first() {
 }
 function vRoute() {
   const n = S.stops.length;
-  const rows = S.stops.map((s, i) => { const f = stopInfo(s), end = i === 0 || i === n - 1;
-    return `<div class="stop"><span class="ic" ${s ? '' : 'style="background:#9aa3b5"'}>${i === 0 ? 'D' : i === n - 1 ? 'A' : i}</span><button class="nm" data-a="pick" data-i="${i}">${esc(f.name)}<span${s && s.t === 'me' ? ' class="mesub"' : ''}>${esc(i === 0 && s && s.t !== 'me' ? 'Départ' : f.sub)}</span></button>
+  const rows = S.stops.map((s, i) => { const f = i === 0 && s && s.t === 'me' ? { name: 'Position de départ', sub: meSub() } : stopInfo(s), end = i === 0 || i === n - 1;
+    return `<div class="stop"><span class="ic" ${s ? '' : 'style="background:#9aa3b5"'}>${i === 0 ? 'D' : i === n - 1 ? 'A' : i}</span><button class="nm" data-a="pick" data-i="${i}">${esc(f.name)}<span${s && s.t === 'me' ? ' class="mesub"' : ''}>${esc(i === 0 && s && s.t !== 'me' ? 'Position de départ' : i === n - 1 && s ? 'Destination' : f.sub)}</span></button>
     <span class="ops">${end ? (s && i ? `<button data-a="clr" data-i="${i}" aria-label="Effacer">✕</button>` : '') : `<button data-a="mv" data-i="${i}" data-d="-1" aria-label="Monter" ${i === 1 ? 'disabled style="opacity:.25"' : ''}>↑</button><button data-a="mv" data-i="${i}" data-d="1" aria-label="Descendre" ${i === n - 2 ? 'disabled style="opacity:.25"' : ''}>↓</button><button data-a="rm" data-i="${i}" aria-label="Supprimer">✕</button>`}</span>
     ${end ? '' : `<select data-pause="${i}" aria-label="Pause à cette étape">${[0, 15, 30, 45, 60, 90].map(m => `<option value="${m}" ${(s.pause || 0) === m ? 'selected' : ''}>${m ? 'Pause de ' + m + ' min' : 'Sans pause'}</option>`).join('')}</select>`}</div>`; }).join('');
   let h = `<button class="dom" data-a="areas"><span>${esc(area().name)}</span><small>Changer</small></button>${rows}<div class="row"><button class="sec" data-a="add">+ Étape</button><button class="sec" data-a="loop">Boucle vers le départ</button></div>
   <div class="row"><label>Heure de départ<input type="time" id="fDep" value="${esc(S.depart)}"></label><label>Être arrivé avant<input type="time" id="fLim" value="${esc(S.limit)}"></label></div>
-  <p class="soft">${S.depart ? '<button class="sec" data-a="nowDep">Partir maintenant</button>' : 'Sans heure de départ, le calcul part de maintenant (ou de 09:00 la nuit).'}</p>
+  <p class="soft">${S.depart ? `${sec(S.depart) < nowS() - 600 ? `${esc(S.depart)} est déjà passé aujourd’hui. ` : ''}<button class="sec" data-a="nowDep">Partir maintenant</button>` : 'Sans heure de départ, le calcul part de maintenant (ou de 09:00 la nuit).'}</p>
   <button class="pri wide" data-a="calc">Calculer l’itinéraire</button>`;
   return h + `<div id="res">${vResult()}</div>`;
 }
@@ -348,7 +398,7 @@ function vHours() {
   <div class="warn">Les heures ne viennent pas des stations. Reportez celles des panneaux, surtout pour les liaisons entre la France et la Suisse.</div>
   ${runsOff.length ? '<h2>Pistes fermées aujourd’hui</h2>' + runsOff.map(([k, r]) => `<div class="li">${runIc(r.color, r.ref)}<div><b>${esc(runName(r))}</b></div><button class="sec" data-a="off" data-k="${k}">Rouvrir</button></div>`).join('') : ''}
   <h2>Remontées</h2><input id="hq" type="search" placeholder="Chercher une remontée" value="${esc(hq)}">
-  <div id="hl">${list.map(l => { const k = 'lift:' + l.id, r = S.rules[k] || {}, off = r.off === day(); return `<div class="li">${IC.lift}<div><b>${esc(l.name)}</b><small>${esc(l.type)}${inR.has(l.id) ? ', sur l’itinéraire' : ''}</small></div><span class="act"><input type="time" data-close="${k}" value="${esc(r.close || '')}" aria-label="Fermeture de ${esc(l.name)}"><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée' : 'Ouverte'}</button></span></div>`; }).join('') || '<p class="soft">Aucune remontée trouvée.</p>'}</div>
+  <div id="hl">${list.map(l => { const k = 'lift:' + l.id, r = S.rules[k] || {}, off = r.off === day(); return `<div class="li">${IC.lift}<div><b>${esc(l.name)}</b><small>${esc(l.type)}${inR.has(l.id) ? ', sur l’itinéraire' : ''}</small></div><span class="act"><span class="hc"><input type="time" data-close="${k}" value="${esc(r.close || '')}" aria-label="Fermeture de ${esc(l.name)}"><small>Heure de fermeture</small></span><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée' : 'Ouverte'}</button></span></div>`; }).join('') || '<p class="soft">Aucune remontée trouvée.</p>'}</div>
   <p class="soft">Case vide : heure par défaut. « Fermée » ne vaut que pour aujourd’hui.</p>`;
 }
 function vData() {
@@ -356,6 +406,7 @@ function vData() {
   return `<h2>${esc(area().name)}</h2>${loading ? loadBox() : `<div class="sum"><div><b>${net.lifts.length}</b>remontées</div><div><b>${net.runs.filter(r => r.name || r.ref).length}</b>pistes nommées</div></div>
   <p>Téléchargée le ${d(meta.at)}. Disponible sans réseau.</p>${meta.relief ? '' : '<div class="warn err">Le relief n’a pas pu être téléchargé. Le sens de certaines pistes et les durées sont moins sûrs : actualisez la carte.</div>'}
   <button class="pri wide" data-a="areas">Changer de domaine</button><button class="sec wide" style="margin-top:10px" data-a="dl">Actualiser cette carte</button><div class="row"><button class="sec" data-a="exp">Exporter le fichier</button><button class="sec" data-a="imp">Importer</button></div>`}
+  <h2>Affichage</h2><button class="sec wide" data-a="iso">${S.iso === false ? 'Afficher' : 'Masquer'} les courbes de niveau</button>
   <h2>Avant de partir</h2><ol><li>Calculez puis enregistrez l’itinéraire.</li><li>Passez en mode avion et rouvrez l’app depuis son icône.</li><li>Vérifiez que la carte et l’itinéraire s’affichent. Le GPS fonctionne aussi en mode avion.</li></ol>
   <h2>À savoir</h2><p>L’ouverture réelle des pistes et des remontées n’est pas connue de l’app. La signalisation et les consignes des pisteurs priment toujours.</p>
   <p class="soft">Pistes et remontées : © contributeurs <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, licence ODbL. Relief : <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles</a>, Mapzen et sources associées. Recherche de stations : Nominatim. App personnelle, sans lien avec les stations.</p>`;
@@ -440,7 +491,7 @@ async function calc(stops, t0) {
 /* ---------- GPS et guidage ---------- */
 let watch = null, gpsErr = '', lock = null;
 const GPSNO = 'Accès au GPS refusé. Autorisez-le dans Réglages, Confidentialité et sécurité, Service de localisation.';
-const setMe = p => { me = { lon: p.coords.longitude, lat: p.coords.latitude, acc: p.coords.accuracy, at: Date.now() }; gpsErr = ''; document.querySelectorAll('.mesub').forEach(x => x.textContent = stopInfo({ t: 'me' }).sub); draw(); };
+const setMe = p => { me = { lon: p.coords.longitude, lat: p.coords.latitude, acc: p.coords.accuracy, at: Date.now() }; gpsErr = ''; document.querySelectorAll('.mesub').forEach(x => x.textContent = meSub()); draw(); };
 function gps(on) {
   if (!navigator.geolocation) { gpsErr = 'Ce navigateur ne donne pas accès au GPS.'; return; }
   if (!on) { if (watch != null) navigator.geolocation.clearWatch(watch); watch = null; return; }
@@ -535,7 +586,7 @@ function enter(g) { S.group = g; S.mid = Share.rnd(12); S.live = []; S.share = '
 
 /* ---------- Actions ---------- */
 const A = {
-  dl() { download(area()); }, areas() { openAreas(); }, area(d) { choose(S.areas[d.id] || Areas.get(d.id)); },
+  dl() { download(area()); }, iso() { S.iso = S.iso === false; save(); render(); }, areas() { openAreas(); }, area(d) { choose(S.areas[d.id] || Areas.get(d.id)); },
   async rmArea(d, b) { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Supprimer ?'; b.classList.add('off'); return; } const a = S.areas[d.id]; delete S.areas[d.id]; S.saved = S.saved.filter(x => (x.area || 'pds') !== d.id); save(); for (const k of ['osm', 'dem', 'meta']) await kv('readwrite', s => s.delete(kid(k, d.id))); areaList(); toast(`Carte « ${a.name} » supprimée.`); },
   place(d) { const p = found[d.i]; $('#qRes').innerHTML = `<h2>${esc(p.name)}</h2><p>Quelle taille a le domaine ?</p>` + [[6, 'Petite station', '12 km de côté'], [10, 'Domaine moyen', '20 km de côté'], [16, 'Grand domaine relié', '32 km de côté, plus long à charger']].map(([r, n, t]) => `<button class="li" data-a="zone" data-i="${d.i}" data-r="${r}">${IC.pt}<span><b>${n}</b><small>${t}</small></span><span></span></button>`).join('') + '<p class="soft">En cas de doute, prenez « Domaine moyen ».</p>'; },
   zone(d) { const p = found[d.i], r = +d.r, y = r / 111.195, x = y / Math.cos(p.lat * Math.PI / 180), f = v => +v.toFixed(4); choose({ id: `z${p.lat.toFixed(2)}_${p.lon.toFixed(2)}_${r}`, name: p.name, box: { s: f(p.lat - y), w: f(p.lon - x), n: f(p.lat + y), e: f(p.lon + x) } }); }, geo() { geocode(); },
@@ -583,6 +634,7 @@ document.addEventListener('change', e => {
 const stale = () => { if (S.cur && !S.follow) { S.cur = null; save(); draw(); $('#btnFit').hidden = true; } };
 document.addEventListener('input', e => { if (e.target.id === 'hq') { hq = e.target.value; const h = document.createElement('div'); h.innerHTML = vHours(); $('#hl').innerHTML = h.querySelector('#hl').innerHTML; } });
 $('#btnMe').onclick = async () => { if (await needMe()) { track(true); center(me.lon, me.lat, 5); if (!C.inArea(me)) { track(false); toast(outMsg('Votre position', me)); home(); } } };
+$('#btn3').onclick = () => set3(!on3); $('#btnN').onclick = () => { cam.yaw = 0; draw(); };
 $('#btnFit').onclick = () => { track(false); fitRoute(); };
 
 /* ---------- Démarrage ---------- */

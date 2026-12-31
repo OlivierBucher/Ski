@@ -1,6 +1,6 @@
 /* Garde l'application sur le téléphone. Changer VERSION à chaque mise à jour des fichiers. */
-const VERSION = 'pds-5';
-const FILES = ['./', 'style.css', 'core.js', 'share.js', 'areas.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const VERSION = 'pds-6';
+const FILES = ['./', 'style.css', 'core.js', 'share.js', 'areas.js', 'relief.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== VERSION).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

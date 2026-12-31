@@ -15,12 +15,15 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<canvas id="map3" hidden></canvas>
 <canvas id="map" aria-label="Carte des pistes et remontées"></canvas>
 <div id="top">
   <div id="banner" hidden></div>
   <div id="guide" hidden></div>
 </div>
 <div id="fabs">
+  <button id="btnN" aria-label="Remettre le nord en haut" hidden><svg viewBox="0 0 24 24"><path d="M12 3 7 14h10z" fill="#d8232a" stroke="none"/><path d="M12 21 7 14h10z" fill="#9aa3b5" stroke="none"/></svg></button>
+  <button id="btn3" aria-label="Changer entre carte et vue 3D">3D</button>
   <button id="btnFit" aria-label="Voir tout l'itinéraire" hidden><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
   <button id="btnMe" aria-label="Ma position"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
 </div>
@@ -43,6 +46,7 @@
 <script src="core.js"></script>
 <script src="share.js"></script>
 <script src="areas.js"></script>
+<script src="relief.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
