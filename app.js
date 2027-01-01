@@ -1,7 +1,7 @@
 /* Skolli – interface. Tout est calculé et stocké sur le téléphone. */
 (() => {
 'use strict';
-const VERSION = 14;                       // à garder égal au numéro de sw.js
+const VERSION = 15;                       // à garder égal au numéro de sw.js
 const C = window.Core, Share = window.Share, Areas = window.Areas, Relief = window.Relief, Wx = window.Wx, $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const day = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
@@ -157,19 +157,28 @@ function courbes(k, boxes, T) {
   for (const b of blocks) for (const l of b.labels) { const [x, y] = scr(l.x, l.y); if (x < 20 || y < 20 || x > W - 20 || y > H - 20 || seen.some(q => Math.hypot(q[0] - x, q[1] - y) < 105)) continue; seen.push([x, y]); let a = l.a; if (Math.cos(a) < 0) a += Math.PI; g.save(); g.translate(x, y); g.rotate(a); g.strokeStyle = '#ffffffdd'; g.lineWidth = 3.5; g.strokeText(l.s, 0, 0); g.fillStyle = '#7a4315'; g.fillText(l.s, 0, 0); g.restore(); }
   T();
 }
+/* câble d'une remontée : tendu entre ses points, jamais sous le sol */
+function cable(p) {
+  const z = p.map(q => v3.height(q[0], q[1]) + 15), out = [];
+  p.forEach((a, i) => { const b = p[i + 1]; if (!b) { out.push([a[0], a[1], z[i]]); return; } const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 3)); for (let j = 0; j < n; j++) { const f = j / n, x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f; out.push([x, y, Math.max(z[i] + (z[i + 1] - z[i]) * f, v3.height(x, y) + 10)]); } });
+  return out;
+}
 /* scène 3D : relief, pistes et remontées ; les noms restent dessinés par-dessus */
 function scene3(legs, dim, w) {
   if (v3.src !== shade) { v3.terrain(dem, C.DW, C.DH, shade, C.M_PER_WORLD); lineSrc = null; }
   const xy = n => C.toWorld(net.lon[n], net.lat[n]), air = n => { const [x, y] = xy(n); return [x, y, v3.height(x, y) + 14]; }, ll = p => C.toWorld(p[0], p[1]);
-  const pts = (l, a) => l.kind === 'lift' ? a.map(p => { const [x, y] = ll(p); return [x, y, v3.height(x, y) + 15]; }) : a.map(ll);
   if (lineSrc !== paths) {
     v3.lines('zones', net.pistes.filter(P => P.area).map(P => ({ pts: P.nodes.map(xy), color: P.color }))); v3.lines('pistes', net.pistes.filter(P => !P.area).map(P => ({ pts: P.nodes.map(xy), color: P.color, dash: P.conn || P.raw || P.diff === 'freeride' })));
     v3.lines('lifts', net.lifts.map(l => ({ pts: l.nodes.map(air), color: '#14213d' }))); lineSrc = paths; v3.cur = v3.selk = undefined;
   }
-  if (v3.cur !== S.cur || v3.leg !== S.leg) { v3.lines('route', legs.flatMap(l => (l.approach ? [{ pts: l.approach.map(ll), color: LX.link }] : []).concat({ pts: pts(l, l.pts), color: l.kind === 'run' ? l.color : LX[l.kind] || LX.link }))); v3.cur = S.cur; v3.leg = S.leg; }
+  if (v3.cur !== S.cur) {
+    const run = [], foot = [], lift = []; v3.air = new Map();
+    for (const l of legs) { if (l.approach) run.push({ pts: l.approach.map(ll), color: LX.link }); if (l.kind === 'lift') { const q = cable(l.pts.map(ll)); v3.air.set(l, q); lift.push({ pts: q, color: LX.lift }); } else (l.kind === 'walk' ? foot : run).push({ pts: l.pts.map(ll), color: l.kind === 'run' ? l.color : LX[l.kind] || LX.link }); }
+    v3.lines('route', run); v3.lines('foot', foot); v3.lines('footd', foot.map(q => ({ ...q, dash: true }))); v3.lines('cable', lift); v3.cur = S.cur;
+  }
   if (v3.selk !== sel) { v3.lines('sel', sel && sel.nodes ? sel.nodes.map(ns => ({ pts: sel.s.t === 'lift' ? ns.map(air) : ns.map(xy), color: '#ff4fa3' })) : []); v3.selk = sel; }
   const [cx, cy] = freeC(); v3.camera({ x: view.x, y: view.y, k: view.k, yaw: cam.yaw, pitch: cam.pitch, W, H, cx, cy });
-  v3.render([['zones', 1.2, null, dim], ['pistes', w + 2, '#ffffff', dim], ['pistes', w, null, dim], ['lifts', 1.8, null, dim], ['route', 15, '#14213d'], ['route', 11, '#ffcb05'], ['route', 4, null], ['sel', 7, null]], S.iso === false ? 0 : Relief.interval(view.k), Math.min(dpr, 2));
+  v3.render([['zones', 1.2, null, dim], ['pistes', w + 2, '#ffffff', dim], ['pistes', w, null, dim], ['lifts', 1.8, null, dim], ['route', 15, '#14213d'], ['route', 11, '#ffcb05'], ['route', 4, null], ['foot', 8, '#ffffff'], ['footd', 4, null], ['cable', 11, '#ffffff'], ['cable', 3.2, null], ['sel', 7, null]], S.iso === false ? 0 : Relief.interval(view.k), Math.min(dpr, 2));
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H); $('#btnN svg').style.transform = `rotate(${-cam.yaw}rad)`;
 }
 function set3(v) {
@@ -183,11 +192,52 @@ function set3(v) {
   c3.hidden = !v; $('#btnN').hidden = !v; $('#btn3').textContent = v ? '2D' : '3D'; clampV();
   if (v && !S.tip3) { S.tip3 = 1; save(); toast('Un doigt : déplacer. Deux doigts : zoomer, tourner, ou glisser vers le haut pour incliner.'); }
 }
+/* dessins des remontées, communs à la carte et à la liste (cadre de 24) */
+const DRAW = {
+  cab: 'M3 7 21 3M12 5v5M6 10h12v9H6zM12 10v9', chair: 'M3 6.5 21 3M13 4.6V9M6 9h7M7 9v7h10v4',
+  drag: 'M3 6.5 21 3M14 4.4 10.5 16M5 14.5l11 3.2', belt: 'M6 10.5h12a3.5 3.5 0 0 1 0 7H6a3.5 3.5 0 0 1 0-7zM9 14h6'
+};
+const P2 = {}, drawOf = t => /siège/i.test(t) ? 'chair' : /ski|neige/i.test(t) ? 'drag' : /tapis/i.test(t) ? 'belt' : 'cab', p2 = n => P2[n] || (P2[n] = new Path2D(DRAW[n]));
+/* numéro de chaque étape tracée, le même sur la carte et dans la liste */
+const nums = L => { let n = 0; return L.map(l => l.pts.length > 1 ? ++n : 0); };
+/* flèches, pylônes, gares, pictogrammes et numéros du trajet */
+function marques(legs, k, fade, boxes) {
+  if (!legs.length) return; const seeZ = a => !on3 || a[2] > .4 * k && !v3.hidden(a[3]), inW = (x, y, m) => x > -m && y > -m && x < W + m && y < H + m;
+  const num = nums(legs), marks = []; g.lineJoin = g.lineCap = 'round';
+  const arrow = (x, y, a, m, c) => { g.save(); g.translate(x, y); g.rotate(a); g.beginPath(); g.moveTo(-5 * m, -6 * m); g.lineTo(6 * m, 0); g.lineTo(-5 * m, 6 * m); g.closePath(); g.fillStyle = c; g.strokeStyle = c === '#fff' ? '#14213d' : '#fff'; g.lineWidth = 1.5; g.stroke(); g.fill(); g.restore(); };
+  for (const pass of ['run', 'lift']) legs.forEach((l, i) => {
+    const up = l.kind === 'lift'; if (up !== (pass === 'lift')) return;
+    const air = up && on3 && v3.air && v3.air.get(l), P = air ? air.map(q => v3.project(q[0], q[1], q[2] - v3.height(q[0], q[1])) || [-9999, -9999, 0]) : l.pts.map(scrLL);
+    const step = up ? 14 : 70, vis = []; let run = 0, n = 0, next = up ? 14 : 40; g.globalAlpha = on3 ? 1 : fade(l);
+    for (let j = 1; j < P.length; j++) {
+      const a = P[j - 1], b = P[j]; if (a[0] === -9999 || b[0] === -9999) continue; const d = Math.hypot(b[0] - a[0], b[1] - a[1]); if (!d) continue;
+      const out = Math.max(a[0], b[0]) < -12 || Math.max(a[1], b[1]) < -12 || Math.min(a[0], b[0]) > W + 12 || Math.min(a[1], b[1]) > H + 12;
+      if (!out) { const t = Math.atan2(b[1] - a[1], b[0] - a[0]), at = s => [a[0] + (b[0] - a[0]) * s / d, a[1] + (b[1] - a[1]) * s / d, Math.min(a[2], b[2]), a[3]];
+        for (let s = Math.ceil(run / 10) * 10 - run; s <= d; s += 10) { const q = at(s); if (inW(q[0], q[1], -20)) vis.push(q); }
+        for (; next <= run + d; next += step, n++) { const q = at(next - run); if (!inW(q[0], q[1], 10) || !seeZ(q)) continue; if (!up) { if (l.kind !== 'walk') arrow(q[0], q[1], t, 1, '#fff'); } else if (n % 5 === 2) arrow(q[0], q[1], t, .85, '#14213d'); else { const c = -Math.sin(t) * 5, e = Math.cos(t) * 5; g.strokeStyle = '#14213d'; g.lineWidth = 2.4; g.beginPath(); g.moveTo(q[0] - c, q[1] - e); g.lineTo(q[0] + c, q[1] + e); g.stroke(); } }
+      } else if (next <= run + d) { const m = Math.floor((run + d - next) / step) + 1; next += m * step; n += m; }
+      run += d;
+    }
+    if (up) for (const q of [P[0], P[P.length - 1]]) if (run > 16 && inW(q[0], q[1], 10) && seeZ(q)) { g.fillStyle = '#fff'; g.strokeStyle = '#14213d'; g.lineWidth = 2.6; g.beginPath(); g.rect(q[0] - 4.5, q[1] - 4.5, 9, 9); g.fill(); g.stroke(); }
+    const near = k > 3; if (l.kind === 'walk' || run < 46 || !up && !near || !vis.length) return; const q = vis[vis.length >> 1]; if (!seeZ(q)) return;
+    marks.push({ x: q[0], y: q[1], up, c: up ? '#14213d' : l.color || LX.link, d: up ? drawOf(l.type || '') : '', n: near ? [num[i]] : [], key: l.kind + l.id, al: on3 ? 1 : fade(l) });
+  });
+  /* deux passages au même endroit : une seule pastille, avec les deux numéros */
+  const put = []; for (const m of marks.sort((a, b) => b.up - a.up)) { const q = put.find(o => Math.abs(o.x - m.x) < 38 && Math.abs(o.y - m.y) < 28); if (!q) put.push(m); else if (q.key === m.key) { q.n.push(...m.n); q.al = Math.max(q.al, m.al); } }
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '800 14px -apple-system,system-ui,sans-serif';
+  for (const m of put) {
+    const t = m.n.join(' · '), tw = t ? g.measureText(t).width : 0, w = m.up ? 26 + (t ? tw + 5 : 0) : Math.max(24, tw + 13), h = m.up ? 26 : 24, x = m.x - w / 2, y = m.y - h / 2; g.globalAlpha = m.al;
+    g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, m.up ? 7 : 12); else g.rect(x, y, w, h); g.fillStyle = m.c; g.strokeStyle = '#fff'; g.lineWidth = 4; g.stroke(); g.fill(); g.fillStyle = '#fff';
+    if (m.up) { g.save(); g.translate(x + 3.5 + (t ? tw + 4 : 0), y + 3); g.scale(.8, .8); g.lineWidth = 2.3; g.stroke(p2(m.d)); g.restore(); if (t) g.fillText(t, x + 6 + tw / 2, m.y + .5); } else g.fillText(t, m.x, m.y + .5);
+    boxes.push([m.x, m.y - 5, w / 2 + 3], [m.x, m.y + 5, w / 2 + 3]);
+  }
+  g.globalAlpha = 1;
+}
 function frame() {
   requestAnimationFrame(frame); if (!dirty) return; dirty = false;
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = '#eceaf1'; g.fillRect(0, 0, W, H); if (!net || !paths) { if (on3) set3(false); return; }
   if (dem && !shade) shade = hill();
-  const k = view.k, legs = S.cur && !S.cur.error ? S.cur.legs.filter(l => l.pts.length > 1) : [], dim = legs.length ? .5 : 1, w = Math.max(1.6, Math.min(4.5, 1 + k * .5)), boxes = [];
+  const k = view.k, legs = S.cur && !S.cur.error ? S.cur.legs.filter(l => l.pts.length > 1) : [], now = S.follow && S.cur ? S.cur.legs[S.leg] : null, done = now ? new Set(S.cur.legs.slice(0, S.leg)) : new Set(), fade = l => done.has(l) ? .3 : 1, dim = legs.length ? .5 : 1, w = Math.max(1.6, Math.min(4.5, 1 + k * .5)), boxes = [];
   if (on3) scene3(legs, dim, w); else {
   const T = () => g.setTransform(dpr * k, 0, 0, dpr * k, dpr * (W / 2 - view.x * k), dpr * (H / 2 - view.y * k));
   T(); g.imageSmoothingQuality = 'high'; if (shade) g.drawImage(shade, 0, 0);
@@ -201,14 +251,15 @@ function frame() {
   if (k > 2) { g.setLineDash([1.4 / k, 14 / k]); g.lineCap = 'butt'; g.lineWidth = 8 / k; g.stroke(paths.L); g.setLineDash([]); g.lineCap = 'round'; }
   g.globalAlpha = 1;
   const line = pts => { g.beginPath(); pts.forEach((p, i) => { const [x, y] = C.toWorld(p[0], p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); };
-  for (const [c, lw] of [['#14213d', 15], ['#ffcb05', 11]]) legs.forEach((l, i) => { g.globalAlpha = S.follow && i < S.leg ? .3 : 1; g.strokeStyle = c; g.lineWidth = lw / k; line((l.approach || []).concat(l.pts)); g.stroke(); });
-  legs.forEach((l, i) => { g.globalAlpha = S.follow && i < S.leg ? .3 : 1; g.strokeStyle = l.kind === 'run' ? l.color : LX[l.kind]; g.lineWidth = 4 / k; g.setLineDash(l.kind === 'lift' ? [] : l.kind === 'run' ? [] : [3 / k, 7 / k]); line(l.pts); g.stroke(); });
+  /* ruban jaune : ce qu'on skie ; pointillé : à pied ; câble blanc et bleu nuit : remontée */
+  const trace = (ok, c, lw, dash) => { g.lineWidth = lw / k; g.setLineDash(dash ? [.1 / k, 8 / k] : []); for (const l of legs) for (const pts of ok(l)) { g.globalAlpha = fade(l); g.strokeStyle = c || (l.kind === 'run' && pts === l.pts ? l.color : pts === l.pts && LX[l.kind] || LX.link); line(pts); g.stroke(); } };
+  const ski = l => l.kind === 'lift' ? l.approach ? [l.approach] : [] : l.kind === 'walk' ? [] : [(l.approach || []).concat(l.pts)], skiIn = l => l.kind === 'lift' || l.kind === 'walk' ? ski(l) : [l.pts], foot = l => l.kind === 'walk' ? [l.pts] : [], lift = l => l.kind === 'lift' ? [l.pts] : [];
+  trace(ski, '#14213d', 15); trace(ski, '#ffcb05', 11); trace(skiIn, null, 4); trace(foot, '#fff', 8); trace(foot, null, 4, true); trace(lift, '#fff', 11); trace(lift, null, 3.2);
   g.setLineDash([]); g.globalAlpha = 1;
   if (sel && sel.nodes) { g.strokeStyle = '#ff4fa3'; g.lineWidth = 7 / k; sel.nodes.forEach(ns => { line(ns.map(n => [net.lon[n], net.lat[n]])); g.stroke(); }); }
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
-  /* flèches de sens */
-  for (const l of legs) { let acc = 30; if (on3 && l.kind === 'lift') continue; for (let i = 1; i < l.pts.length; i++) { const a = scrLL(l.pts[i - 1]), b = scrLL(l.pts[i]), d = Math.hypot(b[0] - a[0], b[1] - a[1]); if (!d) continue; let s = 70 - acc; while (s <= d) { const x = a[0] + (b[0] - a[0]) * s / d, y = a[1] + (b[1] - a[1]) * s / d; if (x > -9 && y > -9 && x < W + 9 && y < H + 9 && !(on3 && (a[2] < .4 * k || v3.hidden(b[3])))) { g.save(); g.translate(x, y); g.rotate(Math.atan2(b[1] - a[1], b[0] - a[0])); g.beginPath(); g.moveTo(-5, -6); g.lineTo(6, 0); g.lineTo(-5, 6); g.closePath(); g.fillStyle = '#fff'; g.strokeStyle = '#14213d'; g.lineWidth = 1.5; g.fill(); g.stroke(); g.restore(); } s += 70; } acc = (acc + d) % 70; } }
+  marques(legs, k, fade, boxes);
   /* étiquettes sans chevauchement */
   g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; let nb = 0;
   for (const L of paths.labels) {
@@ -286,8 +337,9 @@ function stopPos(s) {
   if (!s || !net) return null; if (s.t === 'me') return me ? [me.lon, me.lat] : null; if (s.t === 'pt') return [s.lon, s.lat];
   const n = s.t === 'lift' ? (net.byLift.get(s.id) || {}).bottom : (net.byRun.get(s.id) || {}).top; return n == null ? null : [net.lon[n], net.lat[n]];
 }
+const liftIc = t => `<span class="ic sq"><svg viewBox="0 0 24 24"><path d="${DRAW[drawOf(t)]}"/></svg></span>`;
 const IC = {
-  lift: '<span class="ic sq"><svg viewBox="0 0 24 24"><path d="M3 7 21 3M12 5v5M6 10h12v9H6zM12 10v9"/></svg></span>',
+  lift: liftIc(''),
   walk: '<span class="ic" style="background:#7a3d00"><svg viewBox="0 0 24 24"><path d="M13 4v.1M12 8l-2 6 4 2v5M10 14l-3 7M12 8l4 4"/></svg></span>',
   pause: '<span class="ic" style="background:#7a3d00"><svg viewBox="0 0 24 24"><path d="M5 9h11v6a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4zM16 10h2a2 2 0 0 1 0 5h-2M8 5V3M12 5V3"/></svg></span>',
   pt: '<span class="ic" style="background:#56617a"><svg viewBox="0 0 24 24"><path d="M12 21s-6-6-6-11a6 6 0 0 1 12 0c0 5-6 11-6 11z"/></svg></span>'
@@ -304,7 +356,7 @@ function select(s) {
 function card() {
   const el = $('#card'); if (!sel) { el.hidden = true; return; }
   const s = sel.s, i = stopInfo(s); let ic = IC.pt, sub = '', extra = '';
-  if (s.t === 'lift') { const l = net.byLift.get(s.id), z = net.el[l.top], a = net.el[l.bottom]; ic = IC.lift; sub = `${DUR(l.dur)}, ${KM(l.len)}${z != null ? `, ${Math.round(a)} à ${Math.round(z)} m` : ''}`; }
+  if (s.t === 'lift') { const l = net.byLift.get(s.id), z = net.el[l.top], a = net.el[l.bottom]; ic = liftIc(l.type); sub = `${DUR(l.dur)}, ${KM(l.len)}${z != null ? `, ${Math.round(a)} à ${Math.round(z)} m` : ''}`; }
   else if (s.t === 'run') { const r = net.byRun.get(s.id); ic = runIc(r.color, r.ref); sub = `${r.label && !r.conn ? 'Piste ' + r.label + ', ' : ''}${r.len ? KM(r.len) : 'zone de glisse'}${r.drop > 9 ? `, ${r.drop} m de dénivelé` : ''}`; }
   else { const z = net.eleAt(s.lon, s.lat); sub = z == null ? '' : Math.round(z) + ' m d’altitude'; }
   if (s.t !== 'pt') { const k = s.t + ':' + s.id, off = isOff(k); extra = `<div class="row"><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée aujourd’hui' + (byGroup(k) ? ', selon ' + esc(byGroup(k)) : '') : 'Signaler fermée'}</button></div>`; }
@@ -361,16 +413,16 @@ function vResult() {
     ${L.some(l => l.label === 'noire') ? '<div class="warn">Cet itinéraire passe par une piste noire.</div>' : ''}
     ${L.some(l => l.kind === 'walk' && !/^Rejoindre/.test(l.name)) ? '<div class="warn">Traversée de village à faire à pied ou en navette : vérifiez l’accès sur place.</div>' : ''}
     <div class="row">${S.follow ? '<button class="sec" data-a="stop">Arrêter le guidage</button>' : '<button class="pri" data-a="go">Démarrer</button>'}<button class="sec" data-a="keep">Enregistrer</button></div>
-    ${L.map((l, i) => legRow(l, i)).join('')}`;
+    ${(q => L.map((l, i) => legRow(l, i, q[i])).join(''))(nums(L))}`;
   }
   h += `<h2>Mes itinéraires</h2>` + (S.saved.some(mine) ? S.saved.map((x, i) => !mine(x) ? '' : `<div class="li">${IC.pt}<div><b>${esc(x.name)}</b><small>${DUR(x.cur.end - x.cur.start)}, ${x.cur.legs.filter(l => l.kind === 'lift').length} remontées</small></div><span class="act"><button class="sec" data-a="open" data-i="${i}">Ouvrir</button><button data-a="del" data-i="${i}" aria-label="Supprimer">✕</button></span></div>`).join('') : '<p class="soft">Un itinéraire enregistré reste disponible sans réseau.</p>');
   return h;
 }
 const mine = x => (x.area || 'pds') === S.area;
 const legName = l => l.kind === 'lift' ? `${l.type} ${l.name || 'sans nom'}` : l.kind === 'run' ? (l.name || (l.ref ? 'Piste ' + l.ref : l.label === 'liaison' ? 'Liaison' : `Piste ${l.label || ''} sans nom`)) : l.name;
-const legIc = l => l.kind === 'run' ? runIc(l.color, l.ref) : IC[l.kind] || IC.link;
+const legIc = l => l.kind === 'run' ? runIc(l.color, l.ref) : l.kind === 'lift' ? liftIc(l.type || '') : IC[l.kind] || IC.link;
 const legSub = l => l.kind === 'pause' ? DUR(l.t1 - l.t0) : l.kind === 'lift' ? `${l.down ? 'En descente, ' : ''}${DUR(l.t1 - l.t0)} avec l’attente${l.drop ? `, ${Math.abs(l.drop)} m` : ''}` : `${l.kind === 'run' && l.label && l.name ? 'Piste ' + l.label + ', ' : ''}${KM(l.len)}, ${DUR(l.t1 - l.t0)}${l.kind === 'run' && l.drop > 9 ? `, −${l.drop} m` : ''}`;
-const legRow = (l, i) => `<button class="leg ${S.follow && i === S.leg ? 'cur' : ''}" data-a="leg" data-i="${i}"><time>${HM(l.t0)}</time>${legIc(l)}<span><b>${esc(legName(l))}</b><small>${esc(legSub(l).replace('liaison, ', ''))}</small></span></button>`;
+const legRow = (l, i, n) => `<button class="leg ${S.follow && i === S.leg ? 'cur' : ''}" data-a="leg" data-i="${i}"><time>${HM(l.t0)}${n ? `<i aria-label="étape ${n}">${n}</i>` : ''}</time>${legIc(l)}<span><b>${esc(legName(l))}</b><small>${esc(legSub(l).replace('liaison, ', ''))}</small></span></button>`;
 const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'à l’instant' : m < 60 ? `il y a ${m} min` : m < 1440 ? `il y a ${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}` : `il y a ${Math.floor(m / 1440)} j`; };
 const PAGE = location.origin + location.pathname.replace(/index\.html$/, '');
 const sharing = () => !!S.group && S.share === day();
@@ -440,7 +492,7 @@ function vHours() {
   ${Areas.live[S.area] ? `<a class="lnk" href="${Areas.live[S.area]}" target="_blank" rel="noopener">Voir les ouvertures officielles</a><p class="soft">État et horaires en direct, sur le site des stations. Demande du réseau. Signalez ensuite ici ce qui est fermé.</p>` : ''}
   ${runsOff.length ? '<h2>Pistes fermées aujourd’hui</h2>' + runsOff.map(([k, r]) => `<div class="li">${runIc(r.color, r.ref)}<div><b>${esc(runName(r))}</b></div><button class="sec" data-a="off" data-k="${k}">Rouvrir</button></div>`).join('') : ''}
   <h2>Remontées</h2><input id="hq" type="search" placeholder="Chercher une remontée" value="${esc(hq)}">
-  <div id="hl">${list.map(l => { const k = 'lift:' + l.id, r = S.rules[k] || {}, off = isOff(k), by = off && byGroup(k); return `<div class="li">${IC.lift}<div><b>${esc(l.name)}</b><small>${esc(l.type)}${inR.has(l.id) ? ', sur l’itinéraire' : ''}${by ? ', fermée selon ' + esc(by) : ''}</small></div><span class="act"><span class="hc"><input type="time" data-close="${k}" class="${r.close ? '' : 'def'}" value="${esc(r.close || defClose())}" aria-label="Fermeture de ${esc(l.name)}"><small>Heure de fermeture</small></span><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée' : 'Ouverte'}</button></span></div>`; }).join('') || '<p class="soft">Aucune remontée trouvée.</p>'}</div>
+  <div id="hl">${list.map(l => { const k = 'lift:' + l.id, r = S.rules[k] || {}, off = isOff(k), by = off && byGroup(k); return `<div class="li">${liftIc(l.type)}<div><b>${esc(l.name)}</b><small>${esc(l.type)}${inR.has(l.id) ? ', sur l’itinéraire' : ''}${by ? ', fermée selon ' + esc(by) : ''}</small></div><span class="act"><span class="hc"><input type="time" data-close="${k}" class="${r.close ? '' : 'def'}" value="${esc(r.close || defClose())}" aria-label="Fermeture de ${esc(l.name)}"><small>Heure de fermeture</small></span><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée' : 'Ouverte'}</button></span></div>`; }).join('') || '<p class="soft">Aucune remontée trouvée.</p>'}</div>
   <p class="soft">En gris : heure commune à toutes. « Fermée » ne vaut que pour aujourd’hui.</p>`;
 }
 function vData() {
@@ -465,7 +517,7 @@ function results() {
   if (!q || ok('ma position')) add({ t: 'me' }, IC.pt, 'Ma position', me ? 'GPS actif' : 'GPS', 0);
   people().forEach(f => (!q || ok(f.name)) && add(fStop(f, f.live ? 'live:' + f.live : 'f'), runIc('#c2188f', f.name.slice(0, 2)), f.name, 'Vu ' + ago(f.at), 1));
   net.places.forEach(p => { const v = p.rank === 'town' || p.rank === 'village'; if (q ? ok(p.name) : v) add({ t: 'pt', lon: p.lon, lat: p.lat, name: p.name }, IC.pt, p.name, { place: v ? 'Village' : 'Lieu-dit', resto: 'Restaurant ou refuge', peak: 'Sommet' }[p.kind], v ? 2 : 6); });
-  if (q) { net.lifts.forEach(l => l.name && ok(l.type + ' ' + l.name) && add({ t: 'lift', id: l.id, name: liftName(l) }, IC.lift, l.name, l.type, 3)); net.runs.forEach(r => (r.name || r.ref) && ok(`piste ${r.label} ${r.name} ${r.ref}`) && add({ t: 'run', id: r.id, name: runName(r) }, runIc(r.color, r.ref), runName(r), r.conn ? 'Liaison' : `Piste ${r.label}${r.len ? ', ' + KM(r.len) : ''}`, 4)); }
+  if (q) { net.lifts.forEach(l => l.name && ok(l.type + ' ' + l.name) && add({ t: 'lift', id: l.id, name: liftName(l) }, liftIc(l.type), l.name, l.type, 3)); net.runs.forEach(r => (r.name || r.ref) && ok(`piste ${r.label} ${r.name} ${r.ref}`) && add({ t: 'run', id: r.id, name: runName(r) }, runIc(r.color, r.ref), runName(r), r.conn ? 'Liaison' : `Piste ${r.label}${r.len ? ', ' + KM(r.len) : ''}`, 4)); }
   hits.sort((a, b) => a.pr - b.pr || a.name.localeCompare(b.name, 'fr')); hits = hits.slice(0, 80);
   $('#qRes').innerHTML = hits.map((h, i) => `<button class="li" data-a="hit" data-i="${i}">${h.ic}<span><b>${esc(h.name)}</b><small>${esc(h.sub)}</small></span><span></span></button>`).join('') || '<p class="soft">Rien trouvé. Vous pouvez aussi toucher l’endroit sur la carte.</p>';
 }

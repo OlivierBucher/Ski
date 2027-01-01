@@ -47,6 +47,7 @@ p{margin:6px 0}.soft{color:var(--soft);font-size:15px}
 .sq{border-radius:8px}
 .leg{display:grid;grid-template-columns:52px 30px 1fr;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);width:100%;text-align:left;border-radius:0;align-items:center;height:auto}
 .leg time{font-variant-numeric:tabular-nums;font-size:15px;color:var(--soft)}
+.leg time i{display:block;width:max-content;margin-top:3px;padding:0 7px;border-radius:9px;background:#e7e9f0;color:var(--ink);font-style:normal;font-weight:700;font-size:13px;line-height:19px}
 .leg b{display:block;line-height:1.2}.leg small{font-size:14px;color:var(--soft)}
 .leg.cur{background:#fff6cf;box-shadow:-14px 0 0 #fff6cf,14px 0 0 #fff6cf}
 .sum{display:flex;gap:18px;flex-wrap:wrap;margin:10px 0}.sum div{font-size:14px;color:var(--soft)}.sum b{display:block;font-size:23px;color:var(--ink);line-height:1.15}
