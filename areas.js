@@ -79,6 +79,8 @@ const rescue = {
     [['Champéry', 'Les Crosets', 'Champoussin', 'Morgins'], '+41 24 479 10 55']
   ]
 };
-root.Areas = { rescue, list, get: id => list.find(a => a.id === id) };
+/* page officielle des ouvertures en direct */
+const live = { pds: 'https://www.portesdusoleil.com/en-hiver/pistes-et-remontees-mecaniques/' };
+root.Areas = { rescue, live, list, get: id => list.find(a => a.id === id) };
 if (typeof module !== 'undefined') module.exports = root.Areas;
 })(typeof window !== 'undefined' ? window : globalThis);

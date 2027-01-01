@@ -1,8 +1,8 @@
 /* Skolli – interface. Tout est calculé et stocké sur le téléphone. */
 (() => {
 'use strict';
-const VERSION = 13;                       // à garder égal au numéro de sw.js
-const C = window.Core, Share = window.Share, Areas = window.Areas, Relief = window.Relief, $ = s => document.querySelector(s);
+const VERSION = 14;                       // à garder égal au numéro de sw.js
+const C = window.Core, Share = window.Share, Areas = window.Areas, Relief = window.Relief, Wx = window.Wx, $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const day = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 const nowS = () => { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(); };
@@ -12,7 +12,7 @@ const DUR = t => { const m = Math.max(1, Math.round(t / 60)); return m < 60 ? m 
 const KM = m => m < 950 ? Math.round(m / 10) * 10 + ' m' : (m / 1000).toFixed(1).replace('.', ',') + ' km';
 
 /* ---------- État et stockage ---------- */
-const S = Object.assign({ stops: [{ t: 'me' }, null], depart: '', limit: '16:30', close: '16:00', wait: 4, ski: 'normal', rules: {}, friends: [], saved: [], cur: null, follow: false, leg: 0, name: '', db: '', group: null, mid: '', share: '', live: [], area: '', areas: {}, closes: {}, lvl: 3, noDrag: false, gc: null, sc: '', sos: {}, idea: '', msg: null, seen: {}, mute: [] },
+const S = Object.assign({ stops: [{ t: 'me' }, null], depart: '', limit: '16:30', close: '16:00', wait: 4, ski: 'normal', rules: {}, friends: [], saved: [], cur: null, follow: false, leg: 0, name: '', db: '', group: null, mid: '', share: '', live: [], area: '', areas: {}, closes: {}, lvl: 3, noDrag: false, gc: null, sc: '', sos: {}, idea: '', msg: null, seen: {}, mute: [], wx: null },
   (() => { try { return JSON.parse(localStorage.getItem('pds') || '{}'); } catch (e) { return {}; } })());
 const save = () => { try { localStorage.setItem('pds', JSON.stringify(S)); } catch (e) { toast('Mémoire du téléphone pleine : supprimez un itinéraire enregistré.'); } };
 const idb = new Promise((ok, ko) => { const r = indexedDB.open('pds', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
@@ -72,7 +72,7 @@ async function download(a) {
 async function load(id) {
   const a = S.areas[id], [o, d, m] = [await get(kid('osm', id)), await get(kid('dem', id)), await get(kid('meta', id))];
   if (!a || !o || !m) return false;
-  C.setArea(a.box, id); meta = m; if (S.area !== id) leaveArea(); S.area = id; save(); build(o, d); home(); return true;
+  C.setArea(a.box, id); meta = m; if (S.area !== id) leaveArea(); S.area = id; save(); build(o, d); home(); setTimeout(weather, 400); return true;
 }
 function leaveArea() { S.stops = [{ t: 'me' }, null]; S.cur = null; S.follow = false; S.leg = 0; S.live = []; sel = null; back = null; track(false); }
 async function choose(a) {
@@ -103,7 +103,7 @@ async function install(a, data, relief) {
   await put(kid('osm', a.id), data); await put(kid('dem', a.id), relief || null); await put(kid('meta', a.id), m); meta = m;
   S.areas[a.id] = { id: a.id, name: a.name, box: a.box }; if (S.area !== a.id) leaveArea(); S.area = a.id; save();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  home();
+  home(); setTimeout(weather, 400);
 }
 function build(data, relief) {
   dem = relief || null; const ele = C.eleFrom(dem); net = C.buildNetwork(data, ele); net.eleAt = ele; shade = null; prepare();
@@ -259,7 +259,7 @@ cv.addEventListener('wheel', e => { e.preventDefault(); if (on3) { if (e.shiftKe
 document.addEventListener('gesturestart', e => e.preventDefault());
 function segD(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))); return [Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy), t]; }
 function tap(sx, sy) {
-  if (!net) return; const p = on3 ? [sx, sy] : [(sx - W / 2) / view.k + view.x, (sy - H / 2) / view.k + view.y], px = on3 ? 1 : view.k, lim = 20 / px; let best = null, bd = lim;
+  if (!net) return; if (wxOpen) { wxOpen = false; return showWx(); } const p = on3 ? [sx, sy] : [(sx - W / 2) / view.k + view.x, (sy - H / 2) / view.k + view.y], px = on3 ? 1 : view.k, lim = 20 / px; let best = null, bd = lim;
   const test = (ns, f, bias) => { let q = null; for (const n of ns) { let r = C.toWorld(net.lon[n], net.lat[n]); if (on3) r = v3.project(r[0], r[1]); if (q && r) { const d = segD(p, q, r)[0] + bias / px; if (d < bd && !(on3 && v3.hidden(r[3]))) { bd = d; best = f; } } q = r; } };
   net.lifts.forEach(l => test(l.nodes, { t: 'lift', id: l.id }, 0)); net.pistes.forEach(P => P.area || test(P.nodes, { t: 'run', id: P.run.id }, 2));
   if (!best) net.pistes.forEach(P => P.area && test(P.nodes, { t: 'run', id: P.run.id }, 2));
@@ -436,7 +436,8 @@ function vHours() {
   <div class="row"><button class="sec" data-a="sendHours">Envoyer mes horaires</button><button class="sec" data-a="paste">Coller des horaires</button></div>
   <div class="row"><label>Attente par remontée<select id="fWait">${[0, 2, 4, 6, 10, 15].map(m => `<option value="${m}" ${S.wait === m ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
   <label>Mon rythme de ski<select id="fSki">${[['calme', 'Calme, 13 km/h'], ['normal', 'Normal, 20 km/h'], ['rapide', 'Rapide, 30 km/h']].map(([v, s]) => `<option value="${v}" ${S.ski === v ? 'selected' : ''}>${s}</option>`).join('')}</select></label></div>
-  <div class="warn">Les heures ne viennent pas des stations. Reportez celles des panneaux, surtout pour les liaisons entre la France et la Suisse.</div>
+  <div class="warn">Les heures ne viennent pas des stations. Reportez celles des panneaux${S.area === 'pds' ? ', surtout pour les liaisons entre la France et la Suisse' : ''}.</div>
+  ${Areas.live[S.area] ? `<a class="lnk" href="${Areas.live[S.area]}" target="_blank" rel="noopener">Voir les ouvertures officielles</a><p class="soft">État et horaires en direct, sur le site des stations. Demande du réseau. Signalez ensuite ici ce qui est fermé.</p>` : ''}
   ${runsOff.length ? '<h2>Pistes fermées aujourd’hui</h2>' + runsOff.map(([k, r]) => `<div class="li">${runIc(r.color, r.ref)}<div><b>${esc(runName(r))}</b></div><button class="sec" data-a="off" data-k="${k}">Rouvrir</button></div>`).join('') : ''}
   <h2>Remontées</h2><input id="hq" type="search" placeholder="Chercher une remontée" value="${esc(hq)}">
   <div id="hl">${list.map(l => { const k = 'lift:' + l.id, r = S.rules[k] || {}, off = isOff(k), by = off && byGroup(k); return `<div class="li">${IC.lift}<div><b>${esc(l.name)}</b><small>${esc(l.type)}${inR.has(l.id) ? ', sur l’itinéraire' : ''}${by ? ', fermée selon ' + esc(by) : ''}</small></div><span class="act"><span class="hc"><input type="time" data-close="${k}" class="${r.close ? '' : 'def'}" value="${esc(r.close || defClose())}" aria-label="Fermeture de ${esc(l.name)}"><small>Heure de fermeture</small></span><button class="sec ${off ? 'off' : ''}" data-a="off" data-k="${k}">${off ? 'Fermée' : 'Ouverte'}</button></span></div>`; }).join('') || '<p class="soft">Aucune remontée trouvée.</p>'}</div>
@@ -451,7 +452,7 @@ function vData() {
   <h2>Affichage</h2><button class="sec wide" data-a="iso">${S.iso === false ? 'Afficher' : 'Masquer'} les courbes de niveau</button>
   <h2>Avant de partir</h2><ol><li>Calculez puis enregistrez l’itinéraire.</li><li>Passez en mode avion et rouvrez l’app depuis son icône.</li><li>Vérifiez que la carte et l’itinéraire s’affichent. Le GPS fonctionne aussi en mode avion.</li></ol>
   <h2>À savoir</h2><p>L’ouverture réelle des pistes et des remontées n’est pas connue de l’app. La signalisation et les consignes des pisteurs priment toujours.</p>
-  <p class="soft">Pistes et remontées : © contributeurs <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, licence ODbL. Relief : <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles</a>, Mapzen et sources associées. Recherche de stations : Nominatim. App personnelle, sans lien avec les stations.</p>`;
+  <p class="soft">Pistes et remontées : © contributeurs <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, licence ODbL. Relief : <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles</a>, Mapzen et sources associées. Météo : <a href="https://open-meteo.com/">Open-Meteo</a>, CC BY 4.0. Recherche de stations : Nominatim. App personnelle, sans lien avec les stations.</p>`;
 }
 
 /* ---------- Recherche ---------- */
@@ -549,7 +550,7 @@ function gps(on) {
 }
 function track(on) { tracking = on; $('#btnMe').classList.toggle('on', on); }
 const awake = async () => { try { if ((S.follow || sharing()) && navigator.wakeLock && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch (e) { /* facultatif */ } };
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { awake(); if (S.follow) guide(); if (sharing()) gps(true); tick(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { awake(); if (S.follow) guide(); if (sharing()) gps(true); tick(); weather(); } });
 function where(l) {                        // distance à l'étape et fraction parcourue
   const p = [me.lon * C.MLON, me.lat * C.MLAT], P = (l.approach || []).concat(l.pts); let best = 1e9, at = 0, acc = 0;
   for (let i = 1; i < P.length; i++) { const a = [P[i - 1][0] * C.MLON, P[i - 1][1] * C.MLAT], b = [P[i][0] * C.MLON, P[i][1] * C.MLAT], L = Math.hypot(b[0] - a[0], b[1] - a[1]), [d, t] = segD(p, a, b); if (d < best) { best = d; at = acc + t * L; } acc += L; }
@@ -574,6 +575,7 @@ function returnBy() {
   back = C.lastDeparture(net, me, { lon: ap[0], lat: ap[1] }, nowS(), sec(S.limit) ?? 86400, opts()) || 'non';
 }
 function guide() {
+  showWx();
   const el = $('#guide'); if (!S.follow || !S.cur || S.cur.error) { el.hidden = true; return; }
   const L = S.cur.legs, l = L[S.leg], n = L[S.leg + 1], left = (l.t1 - l.t0) * (1 - (l.pts.length ? pos.f : 0)), eta = nowS() + left + (S.cur.end - l.t1), lim = sec(S.limit);
   const A = S.cur.stops[S.cur.stops.length - 1];
@@ -610,6 +612,47 @@ async function give(text) {            // vrai si le message est parti vers une 
   try { await navigator.clipboard.writeText(text); toast('Message copié. Collez-le dans WhatsApp ou Messages.'); return true; } catch (e) { toast('Impossible de partager depuis ce navigateur.'); }
 }
 const myName = () => { const n = (S.name || '').trim(); if (!n) { toast('Indiquez d’abord votre prénom.'); const f = $('#myName'); if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); } } return n; };
+
+/* ---------- Météo ---------- */
+let wxOpen = false, wxDay = null, wxH = null, wxBusy = false, wxTry = 0;
+const H0 = 8, H1 = 17, atH = (d, h) => { const x = new Date(); x.setHours(h, 0, 0, 0); x.setDate(x.getDate() + d); return +x; };
+const wxNow = () => new Date().getHours(), wxDef = () => wxNow() >= H1 ? 1 : 0;         // dès 17 h : la journée de demain
+/* trois altitudes du domaine : sommet des remontées, village d'altitude, départ le plus bas */
+function wxPoints() {
+  const L = net.lifts.filter(l => net.el[l.top] != null && net.el[l.bottom] != null); if (!L.length) return null;
+  const P = (n, name) => ({ lat: net.lat[n], lon: net.lon[n], z: net.el[n], name }), top = L.reduce((a, b) => net.el[b.top] > net.el[a.top] ? b : a).top, low = L.reduce((a, b) => net.el[b.bottom] < net.el[a.bottom] ? b : a).bottom;
+  const zt = net.el[top], zl = net.el[low], near = p => net.stations.some(n => C.dist(p.lon, p.lat, net.lon[n], net.lat[n]) < 900);
+  const v = net.places.filter(p => p.kind === 'place' && p.rank !== 'hamlet').map(p => ({ p, z: net.eleAt(p.lon, p.lat) })).filter(x => x.z != null && x.z > zl + 250 && x.z < zt - 250 && near(x.p)).sort((a, b) => b.z - a.z)[0];
+  let mid; if (v) mid = { lat: v.p.lat, lon: v.p.lon, z: v.z, name: v.p.name }; else { const b = L.map(l => l.bottom).sort((a, b) => net.el[a] - net.el[b]); mid = P(b[b.length >> 1], 'Mi-hauteur'); }
+  return [P(top, 'Sommet'), mid, P(low, 'Vallée')];
+}
+const wxData = () => S.wx && S.wx.area === S.area ? S.wx : null;
+async function weather(force) {
+  if (!net || wxBusy || document.visibilityState !== 'visible') return; const d = wxData(), a = S.area;
+  if (!force && d && Date.now() - d.at < 3600000 || Date.now() - wxTry < 20000) return showWx();
+  const pts = wxPoints(); if (!pts) return; wxBusy = true; wxTry = Date.now(); showWx();
+  try { const p = await Wx.load(pts); if (S.area === a) { S.wx = { area: a, at: Date.now(), p }; save(); } } catch (e) { /* hors réseau : la dernière prévision reste affichée */ }
+  wxBusy = false; showWx();
+}
+const wxTitle = d => { const x = new Date(atH(d, 12)); return (d === 0 ? 'Aujourd’hui, ' : 'Demain, ') + x.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }).replace(/ 1 /, ' 1er '); };
+function wxCard(D, d) {
+  const mid = D.p[1], hs = []; for (let h = H0; h <= H1; h++) { const q = Wx.at(mid, atH(d, h)); if (q) hs.push([h, q]); } if (!hs.length) return '<p>Pas de prévision pour ce jour. Elle se mettra à jour avec du réseau.</p>';
+  const now = wxNow(), cur = d === 0 && now >= H0 && now <= H1 ? now : null, sel = hs.some(x => x[0] === wxH) ? wxH : cur != null ? cur : hs.some(x => x[0] === 12) ? 12 : hs[0][0];
+  const all = D.p.map(p => { let g = 0, gh = 0, s = 0; for (let h = H0; h <= H1; h++) { const q = Wx.at(p, atH(d, h)); if (!q || cur != null && h < cur) continue; if ((q.gust || 0) > g) { g = q.gust; gh = h; } if (h > H0) s += q.snow; } return { g, gh, s }; }), T = all[0], note = [];
+  if (T.g >= 60) note.push(`Rafales jusqu’à ${T.g} km/h au sommet vers ${T.gh} h : des liaisons peuvent fermer.`); if (T.s >= 1) note.push(`Neige prévue au sommet : environ ${Math.round(T.s)} cm${cur != null ? ' d’ici ce soir' : ''}.`);
+  return `<div class="wxt"><b>${wxTitle(d)}</b><button data-a="wxDay">${d ? 'Aujourd’hui' : 'Demain'}</button></div>
+  <div class="wxh" id="wxh">${hs.map(([h, q]) => `<button data-a="wxH" data-h="${h}" class="${h === sel ? 'on' : ''}" aria-pressed="${h === sel}"><span>${h} h</span>${Wx.icon(q.k, 34)}<b>${Wx.deg(q.t)}</b></button>`).join('')}</div>
+  <div class="wxa">${D.p.map(p => { const q = Wx.at(p, atH(d, sel)); return q ? `<div><span><b>${esc(p.name)}</b><em>${p.z.toLocaleString('fr-FR')} m</em></span>${Wx.icon(q.k, 36)}<span class="d"><b>${Wx.deg(q.t)}</b>${q.feel != null && q.feel < q.t - 2 ? `<em>ressenti ${Wx.deg(q.feel)}</em>` : ''}</span><span class="d">${q.wind == null ? '' : `${q.wind} km/h`}${q.gust ? `<em>rafales ${q.gust}</em>` : ''}</span></div>` : ''; }).join('')}</div>
+  ${note.map(n => `<div class="warn">${n}</div>`).join('')}<p class="soft">Prévision reçue ${ago(D.at)}, <a href="https://open-meteo.com/">Open-Meteo</a>. Elle ne remplace ni le bulletin de la station, ni celui des avalanches.</p>`;
+}
+function showWx() {
+  const el = $('#wx'); if (!net || S.follow) { el.hidden = true; return; }
+  const D = wxData(), base = wxDef(), d = wxDay == null ? base : wxDay, now = wxNow(), h = base === 0 && now >= H0 ? now : 12, q = D && Wx.at(D.p[1], atH(base, h));
+  if (!q) { el.hidden = !wxBusy && !D; el.innerHTML = `<button class="wxp" data-a="wxRe">${wxBusy ? 'Météo…' : 'Météo indisponible, réessayer'}</button>`; return; }
+  const old = Date.now() - D.at > 21600000, x = $('#wxh') ? $('#wxh').scrollLeft : null;
+  el.innerHTML = `<button class="wxp" data-a="wx" aria-expanded="${wxOpen}">${Wx.icon(q.k, 38)}<b>${Wx.deg(q.t)}</b><span>${q.wind == null ? '' : Wx.icon('wind', 20) + q.wind + ' km/h'}</span>${base ? '<i>Demain</i>' : now < H0 ? '<i>À midi</i>' : old ? '<i>ancienne</i>' : ''}</button>${wxOpen ? `<div class="wxc">${wxCard(D, d)}</div>` : ''}`; el.hidden = false;
+  const s = $('#wxh'); if (s) { if (x != null) s.scrollLeft = x; else { const on = s.querySelector('.on'); if (on) s.scrollLeft = on.offsetLeft - s.clientWidth / 2 + 28; } }
+}
 
 /* ---------- Secours ---------- */
 let sosT = null, lastPat = '';
@@ -692,6 +735,7 @@ function enter(g) { S.group = g; S.mid = Share.rnd(12); S.live = []; S.share = '
 /* ---------- Actions ---------- */
 const A = {
   reload() { save(); location.reload(); },
+  wx() { wxOpen = !wxOpen; wxDay = wxH = null; showWx(); weather(); }, wxRe() { wxTry = 0; weather(true); }, wxH(d) { wxH = +d.h; showWx(); }, wxDay() { wxDay = (wxDay == null ? wxDef() : wxDay) ? 0 : 1; wxH = null; const s = $('#wxh'); if (s) s.remove(); showWx(); },
   sos() { openSos(); }, sosX() { $('#sos').hidden = true; clearInterval(sosT); },
   sosSend() { if (!me) return toast('Position pas encore trouvée.'); give(`Besoin d’aide. ${(S.name || '').trim() ? S.name.trim() + ' est' : 'Je suis'} ici (relevé à ${HM(sec(new Date(me.at).toTimeString()))}, précision ${Math.round(me.acc)} m) : https://maps.google.com/?q=${me.lat.toFixed(6)},${me.lon.toFixed(6)} ${nearest()}`); },
   async sendIdea() { const x = $('#idea').value.trim(); if (!x) { $('#idea').focus(); return toast('Écrivez d’abord votre idée.'); } const os = (/(?:iPhone OS|CPU OS|Android) ([\d_.]+)/.exec(navigator.userAgent) || [])[0] || 'autre appareil'; if (await give(`Idée pour Skolli${S.name ? ', de ' + S.name : ''} :\n${x}\n\n(version ${VERSION}, ${area() ? area().name : 'aucun domaine'}, ${os.replace(/_/g, '.')})`)) { S.idea = ''; save(); if ($('#idea')) $('#idea').value = ''; } },
@@ -764,7 +808,7 @@ $('#btnFit').onclick = () => { track(false); fitRoute(); };
 
 /* ---------- Démarrage ---------- */
 addEventListener('resize', size); size(); setH(1); requestAnimationFrame(frame);
-setInterval(() => { if (S.follow) guide(); }, 20000); setInterval(tick, 15000);
+setInterval(() => { if (S.follow) guide(); }, 20000); setInterval(tick, 15000); setInterval(weather, 300000);
 let inv = '';
 { const g = Share.readInvite(location.hash), h = Share.readHours(location.hash); if (g || h) { if (standalone() || !iOS) { ask = g; askH = h; tab = 'friends'; } else inv = location.hash; } if (location.hash) history.replaceState(null, '', location.pathname); }
 (async () => {
